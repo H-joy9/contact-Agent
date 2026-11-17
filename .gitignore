@@ -1,0 +1,10 @@
+node_modules/
+vendor/
+dist/
+web/dist/
+data/
+*.log
+.env
+.env.local
+.DS_Store
+.idea/

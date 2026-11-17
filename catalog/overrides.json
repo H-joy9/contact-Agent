@@ -1,0 +1,17 @@
+{
+  "agents": [
+    {
+      "id": "claude-acp",
+      "launch": {
+        "kind": "path",
+        "bin": "node",
+        "args": [
+          "${ROOT}/vendor/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
+        ],
+        "env": {
+          "CLAUDE_CODE_EXECUTABLE": "C:/Users/Hero1/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,333 @@
+# Agent Gateway
+
+本机 Agent 服务：通过 **ACP（Agent Client Protocol）** 驱动本地已安装的编码 Agent，
+对外暴露**两种标准协议**：
+
+- **OpenAI 兼容**（`POST /v1/chat/completions`）——任何 OpenAI SDK / LangChain / LiteLLM 可直接调用
+- **A2A**（`/agents/{id}/a2a` + Agent Card）——其它 Agent 可发现并委托任务
+
+南向 ACP、北向标准协议，中间是网关的会话/审批/进程管理。
+Web UI 是开发者控制台，默认页即 API 控制台（请求构建器 + 实际执行）。
+
+- 单用户、单机
+- 对话面只暴露标准协议，不再提供自定义格式
+- 人工审批（`session/request_permission`）；A2A 用 `INPUT_REQUIRED` 表达，OpenAI 用请求级策略/带外端点
+- 工作区由 Agent 自己管理
+- Windows / Linux
+- 附带一个确定性的 mock agent 用于测试
+
+## UI
+
+- **API 控制台（默认页）**：可切换协议（OpenAI 兼容 / A2A），各有一套步骤构建器
+  （OpenAI：发送消息 → 审批 → 中断 → 配置 → 历史 → 关闭；A2A：发送任务 → 查询 → 列出 → 取消 → 审批续跑 → 配置 → 历史 → 关闭），
+  每步带方法徽标、请求体、响应示例、一键复制（URL / curl bash / curl PowerShell），
+  以及「实际执行」面板向真实网关跑一次完整调用
+- Agent 资源侧栏：`GET /v1/agents` 的可视化，点击即选中为 `agent` 参数
+- 连通性测试（次级）：用真实 Agent 走一遍完整链路（建会话 → 消息 → 审批 → 结束），
+  验证网关与各 Agent 的连通性；含流式时间线、执行过程折叠、审批抽屉、模型切换
+- Agents 页：能力矩阵与启动命令
+- 历史页：transcript 抽屉、恢复
+
+---
+
+## 快速开始
+
+```bash
+npm install
+npm run build:web
+npm start
+# 打开 http://127.0.0.1:8787
+```
+
+默认使用平台数据目录：
+
+- Windows：`%APPDATA%\contact-agent\data`
+- Linux：`$XDG_DATA_HOME/contact-agent`（默认 `~/.local/share/contact-agent`）
+- macOS：`~/Library/Application Support/contact-agent`
+
+如果想使用项目内的 `data/`，设置 `AGENT_GATEWAY_DATA_DIR=./data`。
+注意：E2E 截图写在项目内的 `data/e2e/`，而服务会话数据默认在平台目录。
+
+开发模式：
+
+```bash
+npm run dev        # 后端（tsx watch）
+npm run dev:web    # 前端（esbuild watch）
+```
+
+## UI
+
+- Swiss 极简亮色默认（冷灰 + 靛蓝强调）+ 深色主题切换，JetBrains Mono + IBM Plex Sans
+- 侧边导航分组：控制台（API 控制台 / 连通性测试）与资源（Agents / 历史会话），
+  激活态为白底卡片；页脚仅主题切换按钮
+- 会话页：流式时间线、工具卡片、diff、审批抽屉、上下文栏
+- Agents 页：搜索/筛选、状态、能力矩阵、启动命令、调用片段
+- 历史页：状态筛选、transcript 抽屉、恢复/删除
+- 图标使用 Phosphor SVG（无 emoji 图标）
+- 支持键盘焦点、Escape 关闭抽屉、`prefers-reduced-motion`、移动端单列布局（侧栏折叠为顶栏）
+
+---
+
+## 目录归属
+
+| 目录 | 归属 | 说明 |
+|---|---|---|
+| `web/` | **前端** | React + TypeScript，esbuild 构建到 `web/dist` |
+| `src/` | 后端服务 | Fastify、ACP 宿主、会话、审批、存储 |
+| `scripts/` | 后端工具 | 探针、catalog 生成、Web 构建、UI 测试 |
+| `test/` | 后端测试 | Node 内置 test runner |
+| `catalog/` | 后端数据 | Agent 注册表（快照 + 本地覆盖） |
+| `data/` | 运行时数据 | 会话、transcript、日志（gitignore） |
+| `docs/` | 文档 | 设计（design.md）、实施计划、双协议方案（plan-openai-a2a.md） |
+
+生产模式只有一个进程、一个端口：Fastify 托管 `/v1/*` 与 `web/dist` 静态文件，同源，无 CORS。
+
+---
+
+## API
+
+Base URL：`http://127.0.0.1:8787`
+
+### 接口分层
+
+**对话面（二选一，标准协议）**
+
+| 端点 | 作用 |
+|---|---|
+| `POST /v1/chat/completions` | **OpenAI 兼容**，流式/非流式 |
+| `GET /v1/models` | 已观测到的模型列表（`owned_by` = Agent） |
+| `POST /agents/{id}/a2a` | **A2A** JSON-RPC：`message/send` · `message/stream` · `tasks/get` · `tasks/list` · `tasks/cancel` · `tasks/resubscribe` |
+| `GET /agents/{id}/.well-known/agent-card.json` | A2A Agent Card（聚合卡在 `/.well-known/agent-card.json`） |
+
+**核心（对话必经的辅助调用）**
+
+| 端点 | 作用 |
+|---|---|
+| `POST /v1/sessions/{id}/approvals/{aid}` | 解除审批（审批是阻塞请求，必须独立调用；A2A 用 `INPUT_REQUIRED` 表达） |
+| `POST /v1/sessions/{id}/interrupt` | 取消当前 turn |
+
+**控制面（按需）**
+
+| 端点 | 作用 |
+|---|---|
+| `GET /v1/agents` | Agent 发现与能力 |
+| `GET /v1/agents/{id}` | Agent 详情 + invocation + 代码片段 |
+| `GET /v1/sessions` | 会话列表（含 live 标记） |
+| `GET /v1/sessions/{id}` | 会话状态 |
+| `GET /v1/sessions/{id}/transcript` | 历史事件（回放/审计） |
+| `GET /v1/sessions/{id}/events` | 实时订阅（旁听已有会话 / Last-Event-ID 重连） |
+| `GET/POST /v1/sessions/{id}/config` | 会话配置（模型 / 模式 / 推理力度） |
+| `GET /v1/sessions/{id}/approvals` | 查询未决审批 |
+| `DELETE /v1/sessions/{id}` | 销毁会话（杀 Agent 进程树） |
+
+**运维**
+
+| 端点 | 作用 |
+|---|---|
+| `GET /v1/health` · `GET /v1/doctor` | 探针与排障 |
+
+### 对话入口一：OpenAI 兼容
+
+```bash
+curl -N -X POST http://127.0.0.1:8787/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"agentId":"mock","sessionId":"my-session-01","agentWorkspace":"E:/dev/contact-Agent","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+**标准字段保持原义**：
+
+| 字段 | 含义 |
+|---|---|
+| `model` | 选模型（映射 ACP `configOptions.model`）；未传用默认；未知返回 404 `model_not_found` |
+| `messages` | 对话历史（每次重传完整历史） |
+| `stream` | `true` → SSE chunk；`false` → 标准 `chat.completion` |
+
+**扩展字段**（标准协议没有对应位置）：
+
+| 字段 | 含义 |
+|---|---|
+| `agentId` | 选 Agent（也可用 `X-Agent-Id` 头） |
+| `sessionId` | 续接会话（也可用 `X-Agent-Session-Id` 头） |
+| `agentWorkspace` | 工作区，仅创建会话时有效 |
+| `agentApproval` | `ask`（默认，挂起）/ `allow_once`（自动放行）/ `deny` |
+| `agentConfig` | 其余 ACP `configOptions` 透传 |
+
+响应头：`X-Agent-Session-Id`、`X-Agent-Session-Path`（created / attached / resumed）、
+`X-Agent-Context-Mode`（full / degraded）、`X-Agent-Warning`。
+
+`temperature` / `top_p` / `stop` / `seed` 等无害参数一律接受并忽略，不会报错。
+
+### 对话入口二：A2A
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/agents/mock/a2a \
+  -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"kind":"message","messageId":"m-1","role":"user","parts":[{"kind":"text","text":"你好"}],"metadata":{"workspace":"E:/dev/contact-Agent"}}}}'
+```
+
+- 需要审批时任务停在 `TASK_STATE_INPUT_REQUIRED`，`status.message` 带
+  `DataPart{type:"approval_request", approvalId, options}`；
+- 用同一 `taskId` 回发 `message/send`，`parts` 带
+  `{"kind":"data","data":{"type":"approval_response","approvalId":"…","optionId":"allow_once"}}` 即可续跑；
+- 流式用 `message/stream`；取消用 `tasks/cancel`；恢复订阅用 `tasks/resubscribe`；
+  任务列表用 `tasks/list`（可按 `contextId` 过滤 + 分页）。
+
+**扩展声明**：Agent Card 的 `capabilities.extensions` 声明了审批约定
+（`urn:agent-gateway:ext:approval:v1`），客户端可用 `A2A-Extensions` 请求头协商，
+服务端在响应头回显已接受的扩展。未知扩展 URI 会返回 `-32004`。
+
+### 会话解析（两种协议共用）
+
+`sessionId` 由调用方生成（A2A 里是 `contextId`），格式 `^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$`：
+
+| 调用方给的 id | 网关行为 | 上报 |
+|---|---|---|
+| 未知 | 创建（需 agent + workspace） | `created` |
+| 活跃且历史匹配 | 直接续上（参数冲突 409 `PARAM_MISMATCH`） | `attached` |
+| 已死且支持 `loadSession` | respawn + `session/load` | `resumed` |
+| 历史不匹配 / 不支持 load | 新建会话 + 摘要注入（**绝不混历史**） | `created` + `degraded` |
+
+### 控制面（网关自身的事件流）
+
+```
+GET    /v1/sessions/{id}/events        SSE 订阅（旁听 / Last-Event-ID 重连）
+GET    /v1/sessions/{id}/transcript    历史事件（回放 / 审计）
+```
+
+事件类型：`turn_started` / `message_delta` / `thought_delta` / `tool_call` /
+`tool_call_update` / `plan` / `permission_request` / `permission_resolved` /
+`config_changed` / `session_resumed` / `usage` / `turn_finished` / `error` /
+`session_closed`。
+
+> 这是网关内部事件流，不是对话协议。OpenAI 与 A2A 都由它映射而来。
+
+### 审批
+
+```bash
+curl -s http://127.0.0.1:8787/v1/sessions/<sessionId>/approvals
+curl -s -X POST http://127.0.0.1:8787/v1/sessions/<sessionId>/approvals/<approvalId> \
+  -H 'content-type: application/json' \
+  -d '{"decision":"allow_once"}'
+```
+
+`decision` 必须是 agent 返回的 `options[].optionId`；传 `"cancelled"` 表示拒绝。
+
+### 并发模型
+
+- **不同会话之间完全并行**——每个会话一个独立 Agent 进程
+- **同一会话内严格串行**——busy 时返回 409 `TURN_IN_PROGRESS`（ACP v1 单 turn 语义）
+- 全局并发上限默认 4（`AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`），超出返回 429 `CONCURRENCY_LIMIT`
+- 审批按会话隔离，互不阻塞
+
+### 会话配置（模型切换）
+
+`GET/POST /v1/sessions/{id}/config` 基于 ACP `session/configOptions` 透传：
+Agent 不支持时返回空数组。切换会广播 `config_changed` SSE 事件；
+Qoder 已实测（model / mode / reasoning_effort）。
+
+---
+
+## Agent 发现与接入
+
+`catalog/registry.snapshot.json` 内置：
+
+| Agent | 形态 | 启动 |
+|---|---|---|
+| Claude Agent | adapter | `npx -y @agentclientprotocol/claude-agent-acp@0.106.0` |
+| Codex | adapter | `npx -y @agentclientprotocol/codex-acp@2.6.0` |
+| Gemini CLI | native | `gemini --acp` |
+| Qoder CLI | native | `qodercli --acp` |
+| Cursor | native | `cursor-agent acp` |
+| Mock Agent | native | `node test/mock-agent.mjs` |
+
+- 发现对象与启动对象分开存：`detect` 用来找 CLI，`launch` 用来启动入口。
+- 本地新增或覆盖：编辑 `catalog/overrides.json`。
+- 发现结果状态：`ready` / `not_installed` / `unsupported` / `unknown`。
+
+---
+
+## 配置
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `AGENT_GATEWAY_PORT` | `8787` | 端口（仅 127.0.0.1） |
+| `AGENT_GATEWAY_TOKEN` | 空 | 可选 Bearer token |
+| `AGENT_GATEWAY_DATA_DIR` | 平台默认 | 数据目录 |
+| `AGENT_GATEWAY_WORKSPACE_ROOTS` | 空 | 允许的工作区根目录（`path.delimiter` 分隔） |
+| `AGENT_GATEWAY_APPROVAL_TIMEOUT_MS` | `600000` | 审批超时 |
+| `AGENT_GATEWAY_START_TIMEOUT_MS` | `20000` | Agent 启动超时 |
+| `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（超出返回 429） |
+| `AGENT_GATEWAY_ALLOW_PROBE` | `false` | 允许 `?deep=true` 主动探测 |
+| `AGENT_GATEWAY_CATALOG` | 内置 | 自定义 catalog 快照路径 |
+| `AGENT_GATEWAY_WEB_ROOT` | `web/dist` | 前端静态目录 |
+
+---
+
+## 测试
+
+```bash
+npm run typecheck
+npm run typecheck:web
+npm test                 # 58 个测试：路径、catalog、归一化、审批、状态机、e2e、双协议
+npm run test:e2e         # 11 个端到端用例（OpenAI 兼容）
+npm run test:protocols   # 22 个双协议用例（OpenAI + A2A，含扩展协商与 tasks/list）
+```
+
+浏览器端到端（需要先启动服务）：
+
+```bash
+python scripts/e2e-ui.py
+```
+
+脚本使用 Playwright + 已安装的 Edge，验证：建会话 → 发消息 → 审批 → 时间线 → Agents 页 → 历史页。
+
+---
+
+## 安全模型
+
+- 仅监听 `127.0.0.1`
+- 校验 `Host` / `Origin`
+- 浏览器写操作要求 `X-Requested-With: agent-gateway`
+- 可选 Bearer token
+- 工作区必须是存在的绝对路径
+- 不读取任何 Agent 凭据
+- 不自动批准写操作
+- Agent 输出在 UI 中按纯文本渲染，不执行 HTML
+
+---
+
+## 已知限制
+
+- 对话面只有 OpenAI 兼容与 A2A；**不提供 MCP 层**，不接受客户端注入工具（`tools` 会被忽略并告警）
+- OpenAI 兼容是有损投影：工具轨迹、会话三态、模型切换只能通过响应头 / 扩展字段 / 控制面端点表达
+- A2A 不支持 push notification（`capabilities.pushNotifications: false`）
+- 历史不匹配时只能降级为"新建会话 + 摘要注入"，工具结果与审批状态无法还原
+- UI 尚未实现 token 登录流程（启用 token 时请用 API 调用）
+- `codex-acp` 未在本机实测（未安装 `codex`）
+- 由于本机 Windows 应用控制策略拦截 rollup 原生二进制，测试改用 Node 内置 test runner，
+  前端改用 esbuild 构建（功能等价，减少对原生模块的依赖）
+
+### Windows 上的 Claude adapter
+
+Claude 的 ACP adapter 需要能直接执行的 `claude` 二进制。如果 PATH 上解析到的是 npm 的
+shell shim，会出现 `spawn EFTYPE`。两种处理方式：
+
+1. 设置环境变量指向原生可执行文件：
+
+   ```bash
+   CLAUDE_CODE_EXECUTABLE=C:/Users/<you>/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe
+   ```
+
+2. 把 adapter 安装到隔离目录（推荐，避免与网关依赖冲突）：
+
+   ```bash
+   mkdir -p vendor/claude-acp
+   # vendor/claude-acp/package.json 中声明 @agentclientprotocol/claude-agent-acp
+   cd vendor/claude-acp && npm install
+   ```
+
+   然后在 `catalog/overrides.json` 里把 `launch` 指向
+   `vendor/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`。
+
+本机已验证：设置 `CLAUDE_CODE_EXECUTABLE` 后，Claude adapter 能完成
+`initialize` 与 `session/new`。完整的真实模型对话未执行（避免产生额外调用）。

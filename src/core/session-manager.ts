@@ -1,0 +1,504 @@
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
+import type { Config } from "../config.js";
+import type { AgentEntry } from "../agents/types.js";
+import { resolveLaunch } from "../agents/launcher.js";
+import { clearAgentError, setAgentError } from "../agents/discovery.js";
+import { recordPid, unrecordPid } from "../agents/pids.js";
+import type { Logger } from "../logger.js";
+import type { ModelRegistry } from "../compat/models.js";
+import type { SessionStore } from "../store/sessions.js";
+import { newId } from "../util/id.js";
+import { nowIso } from "../util/time.js";
+import { AcpHost } from "./acp-host.js";
+import type { ApprovalBroker } from "./approval-broker.js";
+import { GatewayError, toGatewayError } from "./errors.js";
+import type { EventBus } from "./event-bus.js";
+import { normalizeUpdate } from "./normalize.js";
+import type { GatewayEvent, SessionMeta, SessionState } from "./types.js";
+
+export interface SessionManagerDeps {
+  config: Config;
+  catalog: AgentEntry[];
+  bus: EventBus;
+  store: SessionStore;
+  approval: ApprovalBroker;
+  models: ModelRegistry;
+  log: Logger;
+}
+
+interface LiveSession {
+  meta: SessionMeta;
+  host: AcpHost;
+  turnId?: string;
+  unsub: () => void;
+  configOptions: Record<string, unknown>[];
+}
+
+export interface TurnHandle {
+  turnId: string;
+  done: Promise<void>;
+}
+
+export interface CreateSessionRequest {
+  agent: string;
+  workspace: string;
+  title?: string;
+  additionalDirectories?: string[];
+}
+
+/** How a send() call resolved the session — reported to the caller in the first SSE event. */
+export type SessionPath = "created" | "attached" | "resumed";
+
+export function validateWorkspace(workspace: string, roots: string[] = []): string {
+  if (!workspace || !path.isAbsolute(workspace)) {
+    throw new GatewayError("INVALID_WORKSPACE", "workspace must be an absolute path", { workspace });
+  }
+  const resolved = path.resolve(workspace);
+  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    throw new GatewayError("INVALID_WORKSPACE", "workspace does not exist or is not a directory", {
+      workspace: resolved,
+    });
+  }
+  if (roots.length > 0) {
+    const allowed = roots.some((root) => {
+      const rel = path.relative(path.resolve(root), resolved);
+      return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    });
+    if (!allowed) {
+      throw new GatewayError("INVALID_WORKSPACE", "workspace is outside allowed roots", {
+        workspace: resolved,
+        roots,
+      });
+    }
+  }
+  return resolved;
+}
+
+const SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$/;
+
+/** Caller-supplied session keys must be URL-safe and reasonably sized. */
+export function validateSessionId(sessionId: string): string {
+  if (!SESSION_ID_PATTERN.test(sessionId)) {
+    throw new GatewayError(
+      "INVALID_REQUEST",
+      "sessionId must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$ (caller-generated, URL-safe)",
+      { sessionId },
+    );
+  }
+  return sessionId;
+}
+
+export class SessionManager {
+  private readonly live = new Map<string, LiveSession>();
+
+  constructor(private readonly deps: SessionManagerDeps) {}
+
+  /** Count of currently-running agent processes (capacity check). */
+  get activeCount(): number {
+    return this.live.size;
+  }
+
+  list(): SessionMeta[] {
+    return this.deps.store.list();
+  }
+
+  getMeta(id: string): SessionMeta | null {
+    const live = this.live.get(id);
+    if (live) return live.meta;
+    return this.deps.store.get(id);
+  }
+
+  /** Patch metadata in both the live session and the store. */
+  patchMeta(id: string, patch: Partial<SessionMeta>): void {
+    const live = this.live.get(id);
+    if (live) Object.assign(live.meta, patch);
+    this.deps.store.patch(id, patch);
+  }
+
+  isLive(id: string): boolean {
+    return this.live.has(id);
+  }
+
+  private requireEntry(agentId: string): AgentEntry {
+    const entry = this.deps.catalog.find((a) => a.id === agentId);
+    if (!entry) {
+      throw new GatewayError("AGENT_NOT_FOUND", `unknown agent: ${agentId}`, {
+        known: this.deps.catalog.map((a) => a.id),
+      });
+    }
+    return entry;
+  }
+
+  private checkCapacity(): void {
+    if (this.live.size >= this.deps.config.maxConcurrentSessions) {
+      throw new GatewayError("CONCURRENCY_LIMIT", "concurrent session limit reached", {
+        limit: this.deps.config.maxConcurrentSessions,
+        active: this.live.size,
+      });
+    }
+  }
+
+  private async startHost(
+    entry: AgentEntry,
+    meta: SessionMeta,
+    opts: { additionalDirectories?: string[]; loadAgentSessionId?: string },
+  ): Promise<{ host: AcpHost; unsub: () => void; configOptions: Record<string, unknown>[] }> {
+    const workspace = meta.cwd;
+    const launch = await resolveLaunch(entry, workspace, { dataRoot: this.deps.config.dataDir });
+
+    const host = new AcpHost({
+      launch,
+      sessionId: meta.id,
+      approval: this.deps.approval,
+      onUpdate: (update) => this.handleUpdate(meta.id, update),
+      onStderr: (line) => this.deps.log.debug({ agent: entry.id, line }, "agent stderr"),
+      onSpawn: (pid, command) => recordPid(this.deps.config.dataDir, pid, command),
+      onExit: ({ code, signal, stderrTail }) => this.handleExit(meta.id, entry.id, code, signal, stderrTail),
+    });
+
+    const startSeq = opts.loadAgentSessionId ? this.deps.bus.lastSeq(meta.id) : 0;
+    const unsub = this.deps.bus.subscribe(meta.id, startSeq, (event) => this.handleEvent(meta.id, event));
+    this.live.set(meta.id, { meta, host, unsub, configOptions: [] });
+
+    try {
+      await host.start(this.deps.config.startTimeoutMs);
+      if (opts.loadAgentSessionId) {
+        await host.loadSession(opts.loadAgentSessionId, workspace);
+      } else {
+        const session = await host.newSession({
+          cwd: workspace,
+          additionalDirectories: opts.additionalDirectories,
+        });
+        meta.agentSessionId = session.sessionId;
+      }
+      const liveEntry = this.live.get(meta.id);
+      if (liveEntry) liveEntry.configOptions = host.currentConfigOptions;
+      meta.state = "ready";
+      meta.lastActivity = nowIso();
+      this.deps.store.create(meta);
+      clearAgentError(entry.id);
+      this.deps.models.record(entry.id, host.currentConfigOptions);
+      return { host, unsub, configOptions: host.currentConfigOptions };
+    } catch (err) {
+      const pid = host.pid;
+      this.live.delete(meta.id);
+      unsub();
+      await host.close();
+      if (pid) unrecordPid(this.deps.config.dataDir, pid);
+      const gatewayError =
+        err instanceof GatewayError
+          ? err
+          : new GatewayError("ADAPTER_START_FAILED", (err as Error).message, { stage: "unknown" });
+      setAgentError(entry.id, {
+        code: gatewayError.code,
+        message: gatewayError.message,
+        details: gatewayError.details,
+      });
+      throw gatewayError;
+    }
+  }
+
+  /**
+   * Unified entry: resolve the caller-supplied sessionId to a live session.
+   *  - unknown id  → create (agent + workspace required)
+   *  - live id     → attach (params must match; ignored turn-wise)
+   *  - dead id     → respawn + session/load (resumed); failure = error, never silent recreation
+   */
+  async resolveForSend(req: {
+    sessionId: string;
+    agent?: string;
+    workspace?: string;
+    title?: string;
+    additionalDirectories?: string[];
+  }): Promise<{ meta: SessionMeta; path: SessionPath }> {
+    validateSessionId(req.sessionId);
+
+    const existing = this.live.get(req.sessionId);
+    if (existing) {
+      this.assertParamsCompatible(existing.meta, req);
+      return { meta: existing.meta, path: "attached" };
+    }
+
+    const stored = this.deps.store.get(req.sessionId);
+    if (stored) {
+      this.assertParamsCompatible(stored, req);
+      if (this.live.size >= this.deps.config.maxConcurrentSessions) {
+        throw new GatewayError("CONCURRENCY_LIMIT", "concurrent session limit reached", {
+          limit: this.deps.config.maxConcurrentSessions,
+          active: this.live.size,
+        });
+      }
+      const entry = this.requireEntry(stored.agentId);
+      if (entry.capabilities?.loadSession === false) {
+        throw new GatewayError("NOT_IMPLEMENTED", "agent does not support session/load; cannot resume", {
+          agent: entry.id,
+          sessionId: req.sessionId,
+        });
+      }
+      if (!stored.agentSessionId) {
+        throw new GatewayError("NOT_IMPLEMENTED", "stored session has no agent session id to resume", {
+          sessionId: req.sessionId,
+        });
+      }
+      await this.startHost(entry, { ...stored, state: "starting" }, {
+        loadAgentSessionId: stored.agentSessionId,
+      });
+      this.deps.bus.emit(req.sessionId, {
+        type: "session_resumed",
+        data: { agentSessionId: stored.agentSessionId },
+      });
+      return { meta: this.live.get(req.sessionId)!.meta, path: "resumed" };
+    }
+
+    // unknown id → create; creation params are required here
+    if (!req.agent || !req.workspace) {
+      throw new GatewayError(
+        "INVALID_REQUEST",
+        "unknown sessionId: provide agent and workspace to create it, or use an existing session id",
+        { sessionId: req.sessionId },
+      );
+    }
+    this.checkCapacity();
+    const entry = this.requireEntry(req.agent);
+    const workspace = validateWorkspace(req.workspace, this.deps.config.workspaceRoots);
+    const meta: SessionMeta = {
+      id: req.sessionId,
+      agentId: entry.id,
+      cwd: workspace,
+      title: req.title?.trim() || `${entry.name} session`,
+      createdAt: nowIso(),
+      lastActivity: nowIso(),
+      state: "starting",
+      seq: 0,
+    };
+    await this.startHost(entry, meta, { additionalDirectories: req.additionalDirectories });
+    return { meta: this.live.get(req.sessionId)!.meta, path: "created" };
+  }
+
+  private assertParamsCompatible(meta: SessionMeta, req: { agent?: string; workspace?: string }): void {
+    if (req.agent && req.agent !== meta.agentId) {
+      throw new GatewayError("PARAM_MISMATCH", "agent does not match the existing session", {
+        sessionId: meta.id,
+        existing: meta.agentId,
+        provided: req.agent,
+      });
+    }
+    if (req.workspace) {
+      const provided = path.resolve(req.workspace);
+      if (provided !== path.resolve(meta.cwd)) {
+        throw new GatewayError("PARAM_MISMATCH", "workspace does not match the existing session", {
+          sessionId: meta.id,
+          existing: meta.cwd,
+          provided,
+        });
+      }
+    }
+  }
+
+  beginPrompt(sessionId: string, input: string): TurnHandle {
+    const live = this.live.get(sessionId);
+    if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
+    if (live.turnId || live.meta.state !== "ready") {
+      throw new GatewayError("TURN_IN_PROGRESS", "a turn is already running in this session", {
+        sessionId,
+        turnId: live.turnId,
+      });
+    }
+
+    const turnId = newId("t");
+    const started = Date.now();
+    live.turnId = turnId;
+    this.setState(live, "busy");
+    this.deps.bus.emit(sessionId, { type: "turn_started", turnId, data: {} });
+
+    const done = (async () => {
+      let stopReason = "end_turn";
+      try {
+        const result = await live.host.prompt(turnId, input);
+        stopReason = result.stopReason;
+      } catch (err) {
+        const gatewayError = toGatewayError(err);
+        this.deps.bus.emit(sessionId, {
+          type: "error",
+          turnId,
+          data: { code: gatewayError.code, message: gatewayError.message, details: gatewayError.details },
+        });
+        stopReason = "error";
+      } finally {
+        this.deps.approval.cancelAll("turn-end", sessionId);
+        live.turnId = undefined;
+        if (this.live.get(sessionId) === live) {
+          this.setState(live, "ready");
+          this.deps.store.patch(sessionId, {
+            state: live.meta.state,
+            seq: this.deps.bus.lastSeq(sessionId),
+            lastActivity: nowIso(),
+          });
+        }
+        this.deps.bus.emit(sessionId, {
+          type: "turn_finished",
+          turnId,
+          data: { stopReason, durationMs: Date.now() - started },
+        });
+      }
+    })();
+
+    return { turnId, done };
+  }
+
+  async interrupt(sessionId: string): Promise<void> {
+    const live = this.live.get(sessionId);
+    if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
+    if (!live.turnId) return;
+    await live.host.cancel();
+  }
+
+  async close(sessionId: string): Promise<void> {
+    const live = this.live.get(sessionId);
+    if (!live) {
+      // not live: if stored, just drop the record
+      if (this.deps.store.get(sessionId)) {
+        this.deps.store.delete(sessionId);
+        return;
+      }
+      throw new GatewayError("SESSION_NOT_FOUND", `unknown session: ${sessionId}`);
+    }
+    const pid = live.host.pid;
+    this.live.delete(sessionId);
+    live.unsub();
+    this.deps.approval.cancelAll("session-closed", live.meta.id);
+    await live.host.close();
+    if (pid) unrecordPid(this.deps.config.dataDir, pid);
+    this.setState(live, "closed");
+    this.deps.store.patch(live.meta.id, {
+      state: "closed",
+      seq: this.deps.bus.lastSeq(live.meta.id),
+      lastActivity: nowIso(),
+    });
+    this.deps.bus.emit(live.meta.id, { type: "session_closed", data: { reason: "closed" } });
+  }
+
+  statusOf(sessionId: string): {
+    sessionId: string;
+    agentId: string;
+    state: SessionState;
+    turnId?: string;
+    cwd: string;
+    pendingApprovals: number;
+  } | null {
+    const live = this.live.get(sessionId);
+    if (!live) return null;
+    return {
+      sessionId: live.meta.id,
+      agentId: live.meta.agentId,
+      state: live.meta.state,
+      ...(live.turnId ? { turnId: live.turnId } : {}),
+      cwd: live.meta.cwd,
+      pendingApprovals: this.deps.approval.listPending(live.meta.id).length,
+    };
+  }
+
+  status(): ReturnType<SessionManager["statusOf"]> {
+    for (const live of this.live.values()) {
+      return this.statusOf(live.meta.id);
+    }
+    return null;
+  }
+
+  liveIds(): string[] {
+    return [...this.live.keys()];
+  }
+
+  getConfigOptions(sessionId: string): Record<string, unknown>[] {
+    const live = this.live.get(sessionId);
+    if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
+    return live.configOptions;
+  }
+
+  async setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string,
+  ): Promise<Record<string, unknown>[]> {
+    const live = this.live.get(sessionId);
+    if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
+    if (!live.host.alive) throw new GatewayError("SESSION_DEAD", "agent process has exited");
+
+    const updated = await live.host.setConfigOption(configId, value);
+    live.configOptions = updated;
+    this.deps.bus.emit(sessionId, {
+      type: "config_changed",
+      turnId: live.turnId,
+      data: { configId, value, configOptions: updated },
+    });
+    return updated;
+  }
+
+  /** Close every live session (gateway shutdown). */
+  async closeAll(): Promise<void> {
+    for (const id of [...this.live.keys()]) {
+      try {
+        await this.close(id);
+      } catch {
+        /* keep closing the rest */
+      }
+    }
+  }
+
+  private handleUpdate(sessionId: string, update: unknown): void {
+    const normalized = normalizeUpdate(update);
+    if (!normalized) return;
+    const live = this.live.get(sessionId);
+    this.deps.bus.emit(sessionId, {
+      type: normalized.type,
+      data: normalized.data,
+      turnId: live?.turnId,
+    });
+  }
+
+  private handleEvent(sessionId: string, event: GatewayEvent): void {
+    const live = this.live.get(sessionId);
+    if (!live) return;
+    if (event.type === "permission_request") {
+      this.setState(live, "waiting_approval");
+    } else if (event.type === "permission_resolved" && live.meta.state === "waiting_approval") {
+      this.setState(live, "busy");
+    }
+  }
+
+  private handleExit(
+    sessionId: string,
+    agentId: string,
+    code: number | null,
+    signal: string | null,
+    stderrTail: string[],
+  ): void {
+    const live = this.live.get(sessionId);
+    if (!live) return;
+
+    const pid = live.host.pid;
+    this.live.delete(sessionId);
+    live.unsub();
+    if (pid) unrecordPid(this.deps.config.dataDir, pid);
+    this.deps.approval.cancelAll("agent-exit", sessionId);
+    this.deps.store.patch(sessionId, {
+      state: "dead",
+      seq: this.deps.bus.lastSeq(sessionId),
+      lastActivity: nowIso(),
+    });
+    this.deps.bus.emit(sessionId, {
+      type: "session_closed",
+      data: { exitCode: code, signal, stderrTail },
+    });
+    setAgentError(agentId, {
+      code: "AGENT_ERROR",
+      message: `agent exited (code=${code}, signal=${signal})`,
+      details: { stderrTail },
+    });
+  }
+
+  private setState(live: LiveSession, next: SessionState): void {
+    live.meta.state = next;
+  }
+}

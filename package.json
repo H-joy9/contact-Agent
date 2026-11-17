@@ -1,0 +1,42 @@
+{
+  "name": "contact-agent-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "web"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "build:web": "node scripts/build-web.mjs",
+    "build:all": "npm run build && npm run build:web",
+    "test": "tsx --test test/paths.test.ts test/catalog.test.ts test/normalize.test.ts test/approval.test.ts test/state.test.ts test/e2e.test.ts test/protocols.test.ts",
+    "test:watch": "tsx --test --watch test/paths.test.ts test/catalog.test.ts test/normalize.test.ts test/approval.test.ts test/state.test.ts test/e2e.test.ts test/protocols.test.ts",
+    "test:e2e": "tsx --test test/e2e.test.ts",
+    "test:protocols": "tsx --test test/protocols.test.ts",
+    "probe": "tsx scripts/probe-acp.ts",
+    "typecheck:web": "tsc -p web/tsconfig.json",
+    "dev:web": "node scripts/build-web.mjs --watch"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.6.0",
+    "@fastify/static": "^8.0.0",
+    "cross-spawn": "^7.0.6",
+    "fastify": "^5.2.0",
+    "pino": "^9.5.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.24.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

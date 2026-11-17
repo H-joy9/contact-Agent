@@ -1,0 +1,103 @@
+{
+  "version": "2026-11-12",
+  "agents": [
+    {
+      "id": "claude-acp",
+      "name": "Claude Agent",
+      "source": "adapter",
+      "status": "listed",
+      "detect": ["claude"],
+      "launch": {
+        "kind": "npx",
+        "package": "@agentclientprotocol/claude-agent-acp",
+        "version": "0.106.0",
+        "args": []
+      },
+      "requires": ["claude"],
+      "capabilities": {
+        "loadSession": true,
+        "sessionList": true,
+        "sessionFork": true,
+        "sessionResume": true,
+        "sessionStop": false,
+        "setModel": false,
+        "authMethods": ["terminal"]
+      }
+    },
+    {
+      "id": "codex-acp",
+      "name": "Codex",
+      "source": "adapter",
+      "status": "listed",
+      "detect": ["codex"],
+      "launch": {
+        "kind": "npx",
+        "package": "@agentclientprotocol/codex-acp",
+        "version": "2.6.0",
+        "args": []
+      },
+      "requires": ["codex"],
+      "capabilities": {
+        "loadSession": true,
+        "sessionList": true,
+        "sessionFork": true,
+        "sessionResume": true,
+        "sessionStop": false,
+        "setModel": false,
+        "authMethods": ["agent"]
+      }
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini CLI",
+      "source": "native",
+      "status": "listed",
+      "detect": ["gemini"],
+      "launch": { "kind": "path", "bin": "gemini", "args": ["--acp"] },
+      "requires": [],
+      "capabilities": {}
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder CLI",
+      "source": "native",
+      "status": "listed",
+      "detect": ["qodercli"],
+      "launch": { "kind": "path", "bin": "qodercli", "args": ["--acp"] },
+      "requires": [],
+      "capabilities": {}
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "source": "native",
+      "status": "listed",
+      "detect": ["cursor-agent"],
+      "launch": { "kind": "path", "bin": "cursor-agent", "args": ["acp"] },
+      "requires": [],
+      "capabilities": {}
+    },
+    {
+      "id": "mock",
+      "name": "Mock Agent (test)",
+      "source": "native",
+      "status": "tested",
+      "detect": ["node"],
+      "launch": {
+        "kind": "path",
+        "bin": "node",
+        "args": ["${ROOT}/test/mock-agent.mjs"]
+      },
+      "requires": [],
+      "capabilities": {
+        "loadSession": true,
+        "sessionList": false,
+        "sessionFork": false,
+        "sessionResume": true,
+        "sessionStop": false,
+        "setModel": false,
+        "authMethods": []
+      }
+    }
+  ]
+}
