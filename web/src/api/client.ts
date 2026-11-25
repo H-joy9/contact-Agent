@@ -74,9 +74,28 @@ export function resolveApproval(
   );
 }
 
-export function getTranscript(id: string): Promise<GatewayEvent[]> {
+export function getTranscript(
+  id: string,
+  opts: { limit?: number; tail?: boolean } = {},
+): Promise<GatewayEvent[]> {
+  // tail=true reads from the end of the JSONL. For long sessions a plain
+  // limit=500 returns the OLDEST events — the "load last session" view would
+  // render the session's first turn instead of the latest one.
+  const limit = opts.limit ?? 500;
+  const tail = opts.tail ? "&tail=true" : "";
   return api<{ events: GatewayEvent[] }>(
-    `/v1/sessions/${encodeURIComponent(id)}/transcript?limit=500`,
+    `/v1/sessions/${encodeURIComponent(id)}/transcript?limit=${limit}${tail}`,
   ).then((r) => r.events);
+}
+
+/**
+ * The last turn's events only. Uses the server-side `lastTurn=true` mode so
+ * turn boundaries are located in the store (robust even when the final turn
+ * holds more events than any fixed window).
+ */
+export function getLastTurn(id: string): Promise<{ events: GatewayEvent[]; turnCount: number }> {
+  return api<{ events: GatewayEvent[]; turnCount: number }>(
+    `/v1/sessions/${encodeURIComponent(id)}/transcript?lastTurn=true`,
+  ).then((r) => ({ events: r.events, turnCount: r.turnCount }));
 }
 

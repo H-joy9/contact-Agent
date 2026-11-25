@@ -64,7 +64,8 @@ export function SessionsPage() {
 
   const view = async (id: string) => {
     try {
-      setViewing({ id, events: await getTranscript(id) });
+      // Latest events first: a head read shows a long session's oldest turn.
+      setViewing({ id, events: await getTranscript(id, { limit: 500, tail: true }) });
     } catch (err) {
       setError((err as Error).message);
     }

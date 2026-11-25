@@ -68,8 +68,21 @@ export class SessionStore {
     new TranscriptStore(this.dir(id)).append(event);
   }
 
-  transcript(id: string, afterSeq = 0, limit = 1000): GatewayEvent[] {
-    return new TranscriptStore(this.dir(id)).read(afterSeq, limit);
+  transcript(id: string, afterSeq = 0, limit = 1000, tail = false): GatewayEvent[] {
+    return new TranscriptStore(this.dir(id)).read(afterSeq, limit, tail);
+  }
+
+  lastTurn(id: string): { events: GatewayEvent[]; turnCount: number } {
+    return new TranscriptStore(this.dir(id)).lastTurn();
+  }
+
+  /**
+   * Session-tail probe for SSE subscribers: the highest persisted seq, read
+   * from the end of the transcript without parsing the whole file.
+   */
+  tailSeq(id: string): number {
+    const events = this.transcript(id, 0, 1, true);
+    return events.length > 0 ? (events[events.length - 1]!.seq ?? 0) : 0;
   }
 
   /**

@@ -2387,6 +2387,18 @@ kbd {
   padding: 0 4px;
 }
 
+.agent-row-wrap {
+  position: relative;
+}
+
+.agent-row-wrap .ctx-order {
+  right: 6px;
+}
+
+.agent-row-wrap.pinned .ctx-order-btn:first-child {
+  color: var(--accent);
+}
+
 .agent-row {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
@@ -3218,6 +3230,57 @@ tr:hover .row-actions,
   overflow: auto;
   padding: 4px 6px;
   min-height: 0;
+}
+
+.ctx-item-wrap {
+  position: relative;
+}
+
+/* Ordering controls, revealed on row hover (always visible when pinned). */
+.ctx-order {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 2px;
+  border-radius: 5px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.ctx-item-wrap:hover .ctx-order,
+.ctx-item-wrap.pinned .ctx-order {
+  display: inline-flex;
+}
+
+.ctx-order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.ctx-order-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ctx-order-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.ctx-item-wrap.pinned .ctx-order-btn:first-child {
+  color: var(--accent);
 }
 
 .ctx-item {

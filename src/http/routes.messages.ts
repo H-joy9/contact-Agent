@@ -8,6 +8,10 @@ import { openSse } from "./sse.js";
 const eventsQuery = z.object({
   afterSeq: z.coerce.number().int().min(0).optional(),
   limit: z.coerce.number().int().min(1).max(2000).optional(),
+  /** With limit: read the LAST events instead of the first. */
+  tail: z.enum(["true", "false"]).optional(),
+  /** Return only the final turn (delimited by turn_started markers). */
+  lastTurn: z.enum(["true", "false"]).optional(),
 });
 
 /**
@@ -47,10 +51,19 @@ export function registerMessageRoutes(app: FastifyInstance, ctx: AppContext): vo
     if (!ctx.manager.getMeta(id)) {
       throw new GatewayError("SESSION_NOT_FOUND", `unknown session: ${id}`);
     }
-    const events = ctx.store.transcript(id, query.afterSeq ?? 0, query.limit ?? 200);
+    // Tail reads only parse the end of the JSONL — the SSE-start probe uses
+    // limit=1&tail=true and must get the LAST seq, not the first.
+    if (query.lastTurn === "true") {
+      return ctx.store.lastTurn(id);
+    }
+    const tail = query.tail === "true";
+    const events = ctx.store.transcript(id, query.afterSeq ?? 0, query.limit ?? 200, tail);
     return {
       events,
-      nextSeq: events.length > 0 ? events[events.length - 1]!.seq : (query.afterSeq ?? 0),
+      nextSeq:
+        events.length > 0
+          ? (events[events.length - 1]!.seq ?? 0)
+          : (query.afterSeq ?? 0),
     };
   });
 }

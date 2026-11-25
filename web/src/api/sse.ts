@@ -43,8 +43,19 @@ export interface SendMessageOptions {
   /** Required only when the sessionId is unknown to the gateway (creation). */
   agent?: string;
   workspace?: string;
-  /** Resume the control-plane event feed after this sequence number. */
+  /**
+   * Resume the control-plane event feed after this sequence number.
+   * Defaults to the session's latest persisted seq (probed before the POST):
+   * the UI only wants events produced by *this* turn, never a replay of the
+   * session's history (whose trailing `turn_finished` would abort the
+   * subscription before the turn even starts).
+   */
   afterSeq?: number;
+  /**
+   * Skip the tail probe. The caller knows the session is brand-new (no
+   * transcript to read), avoiding a guaranteed-404 network log.
+   */
+  fresh?: boolean;
   onEvent: (event: GatewayEvent) => void;
   signal?: AbortSignal;
 }
@@ -59,6 +70,30 @@ export interface SendMessageOptions {
  *    approvals in the UI.
  */
 export async function streamMessage(opts: SendMessageOptions): Promise<StreamResult> {
+  // Probe the session's event tail BEFORE the POST. The gateway starts
+  // emitting events the moment the POST lands; probing afterwards races the
+  // agent and can skip this turn's own events (worst case: the
+  // permission_request is counted as "history", the auto-approval never fires
+  // and the turn hangs). Probing first gives a watermark that is always
+  // strictly below anything this turn produces.
+  let startSeq = opts.afterSeq ?? 0;
+  if (!opts.afterSeq && !opts.fresh) {
+    try {
+      // tail=true + limit=1: the LAST persisted event (a plain limit=1 would
+      // return the first line of the JSONL, seq 1).
+      const probe = await fetch(
+        `/v1/sessions/${encodeURIComponent(opts.sessionId)}/transcript?limit=1&tail=true&afterSeq=0`,
+        { headers: { "x-requested-with": "agent-gateway" }, signal: opts.signal },
+      );
+      if (probe.ok) {
+        const body = (await probe.json()) as { nextSeq?: number };
+        startSeq = body.nextSeq ?? 0;
+      }
+    } catch {
+      /* fall back to 0: subscribe from the session start */
+    }
+  }
+
   const response = await fetch("/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", "x-requested-with": "agent-gateway" },
@@ -87,7 +122,7 @@ export async function streamMessage(opts: SendMessageOptions): Promise<StreamRes
   // Keep the existing UI contract: the first event announces how the session
   // was resolved. The header carries the same information.
   opts.onEvent({
-    seq: opts.afterSeq ?? 0,
+    seq: startSeq,
     ts: new Date().toISOString(),
     type: "session_path",
     data: { path, sessionId, contextMode },
@@ -137,7 +172,7 @@ export async function streamMessage(opts: SendMessageOptions): Promise<StreamRes
   try {
     await subscribeEvents(
       sessionId,
-      opts.afterSeq ?? 0,
+      startSeq,
       (event) => {
         opts.onEvent(event);
         if (event.type === "turn_finished") controller.abort();

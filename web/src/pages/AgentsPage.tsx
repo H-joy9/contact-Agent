@@ -1,17 +1,32 @@
 import {
   DownloadSimple,
   ArrowClockwise,
+  CaretDown,
+  CaretUp,
   Check,
   CheckCircle,
   Clock,
   Copy,
   MagnifyingGlass,
   Minus,
+  PushPin,
   Robot,
   TerminalWindow,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, getAgent, getAgents, getInstallJob, startInstall } from "../api/client";
+import {
+  type OrderMap,
+  byUserOrder,
+  edges as orderEdges,
+  isOrdered,
+  loadOrder,
+  moveDown,
+  moveUp,
+  pin,
+  saveOrder,
+  unpin,
+} from "../lib/agentOrder";
 import { AgentStatusBadge, SourceBadge } from "../components/AgentStatusBadge";
 import { InvocationSnippet } from "../components/InvocationSnippet";
 import { ToastHost, useToasts } from "../components/Toast";
@@ -48,6 +63,12 @@ export function AgentsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [copied, setCopied] = useState(false);
   const [copiedInstall, setCopiedInstall] = useState(false);
+  // User-defined ordering (pin / move up / move down), persisted locally.
+  const [order, setOrder] = useState<OrderMap>(() => loadOrder());
+  const applyOrder = (next: OrderMap): void => {
+    setOrder(next);
+    saveOrder(next);
+  };
   const [installing, setInstalling] = useState(false);
   const [installJob, setInstallJob] = useState<InstallJob | null>(null);
   const installPollRef = useRef<number | null>(null);
@@ -205,15 +226,18 @@ export function AgentsPage() {
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return agents.filter((agent) => {
-      const matchesFilter = filter === "all" || agent.state === filter;
-      const matchesQuery =
-        !query ||
-        agent.id.toLowerCase().includes(query) ||
-        agent.name.toLowerCase().includes(query);
-      return matchesFilter && matchesQuery;
-    });
-  }, [agents, filter, search]);
+    return agents
+      .filter((agent) => {
+        const matchesFilter = filter === "all" || agent.state === filter;
+        const matchesQuery =
+          !query ||
+          agent.id.toLowerCase().includes(query) ||
+          agent.name.toLowerCase().includes(query);
+        return matchesFilter && matchesQuery;
+      })
+      .slice()
+      .sort(byUserOrder(order, (a, b) => a.id.localeCompare(b.id)));
+  }, [agents, filter, search, order]);
 
   const copyLaunch = async (text: string) => {
     try {
@@ -319,25 +343,62 @@ export function AgentsPage() {
               </>
             )}
 
-            {filtered.map((agent) => (
-              <button
-                key={agent.id}
-                className={`agent-row ${selected === agent.id ? "active" : ""}`}
-                onClick={() => void open(agent.id)}
-              >
-                <span className={`agent-avatar sm ${agent.state}`}>
-                  <Robot size={15} aria-hidden="true" />
-                </span>
-                <span className="agent-row-text">
-                  <span className="agent-name">{agent.name}</span>
-                  <span className="agent-row-sub mono">{agent.id}</span>
-                </span>
-                <span className="agent-row-badges">
-                  <AgentStatusBadge state={agent.state} />
-                  <SourceBadge source={agent.source} />
-                </span>
-              </button>
-            ))}
+            {filtered.map((agent) => {
+              const pinned = isOrdered(order, agent.id);
+              const edge = orderEdges(order, agent.id);
+              return (
+                <div key={agent.id} className={`agent-row-wrap ${pinned ? "pinned" : ""}`}>
+                  <button
+                    className={`agent-row ${selected === agent.id ? "active" : ""}`}
+                    onClick={() => void open(agent.id)}
+                  >
+                    <span className={`agent-avatar sm ${agent.state}`}>
+                      <Robot size={15} aria-hidden="true" />
+                    </span>
+                    <span className="agent-row-text">
+                      <span className="agent-name">{agent.name}</span>
+                      <span className="agent-row-sub mono">{agent.id}</span>
+                    </span>
+                    <span className="agent-row-badges">
+                      <AgentStatusBadge state={agent.state} />
+                      <SourceBadge source={agent.source} />
+                    </span>
+                  </button>
+                  <span className="ctx-order" role="group" aria-label={`调整 ${agent.id} 的排序`}>
+                    <button
+                      className="ctx-order-btn"
+                      onClick={() => applyOrder(pinned ? unpin(order, agent.id) : pin(order, agent.id))}
+                      title={pinned ? "取消置顶" : "置顶"}
+                      aria-label={pinned ? `取消置顶 ${agent.id}` : `置顶 ${agent.id}`}
+                    >
+                      <PushPin size={11} weight={pinned ? "fill" : "regular"} aria-hidden="true" />
+                    </button>
+                    {pinned && (
+                      <>
+                        <button
+                          className="ctx-order-btn"
+                          onClick={() => applyOrder(moveUp(order, agent.id))}
+                          disabled={edge.top}
+                          title="上移"
+                          aria-label={`上移 ${agent.id}`}
+                        >
+                          <CaretUp size={11} aria-hidden="true" />
+                        </button>
+                        <button
+                          className="ctx-order-btn"
+                          onClick={() => applyOrder(moveDown(order, agent.id))}
+                          disabled={edge.bottom}
+                          title="下移"
+                          aria-label={`下移 ${agent.id}`}
+                        >
+                          <CaretDown size={11} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
 
             {!loading && filtered.length === 0 && (
               <div className="empty-state compact">

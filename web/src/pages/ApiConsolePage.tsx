@@ -1,6 +1,7 @@
 import {
   ArrowsInCardinal,
   CaretDown,
+  CaretUp,
   Check,
   ClockCounterClockwise,
   Code,
@@ -14,6 +15,7 @@ import {
   MagnifyingGlass,
   PaperPlaneTilt,
   Play,
+  PushPin,
   Robot,
   ShieldCheck,
   TerminalWindow,
@@ -25,6 +27,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   getAgents,
+  getLastTurn,
   getSessions,
   getTranscript,
   interruptSession,
@@ -35,6 +38,18 @@ import type { AgentInfo, ApprovalOption, GatewayEvent, SessionMeta } from "../ty
 import { AgentStatusBadge } from "../components/AgentStatusBadge";
 import { Splitter } from "../components/Splitter";
 import { LIMITS, defaultSizes, loadSizes, saveSizes, type PaneSizes } from "../lib/layout";
+import {
+  type OrderMap,
+  byUserOrder,
+  edges as orderEdges,
+  isOrdered,
+  loadOrder,
+  moveDown,
+  moveUp,
+  pin,
+  saveOrder,
+  unpin,
+} from "../lib/agentOrder";
 
 const STATE_LABEL: Record<string, string> = {
   ready: "可用",
@@ -159,6 +174,8 @@ export function ApiConsolePage() {
   const [showOthers, setShowOthers] = useState(false);
   const [lastSession, setLastSession] = useState<SessionMeta | null>(null);
   const [loadingSession, setLoadingSession] = useState(false);
+  // User-defined ordering of the agent list (pin / move up / move down).
+  const [order, setOrder] = useState<OrderMap>(() => loadOrder());
 
   useEffect(() => {
     saveSizes(sizes);
@@ -195,6 +212,110 @@ export function ApiConsolePage() {
     };
   }, [agentId, runningSessions]);
 
+  /**
+   * Console outline for a session, rebuilt fresh: one compact row per earlier
+   * turn (assistant reply stands in for the turn), then the final turn
+   * expanded. Reasoning and assistant deltas keep SEPARATE buffers — a shared
+   * buffer would mislabel reasoning text as assistant (and vice versa).
+   */
+  const refreshOutline = async (sessionId: string): Promise<void> => {
+    const [{ events: turn, turnCount }, prior] = await Promise.all([
+      getLastTurn(sessionId),
+      // A short tail for the "earlier turns" outline rows (best effort).
+      getTranscript(sessionId, { limit: 600, tail: true }).catch(() => []),
+    ]);
+
+    const summarizeTurn = (list: GatewayEvent[]): string | null => {
+      let assistant = "";
+      let reasoning = "";
+      const tools: string[] = [];
+      for (const e of list) {
+        const text = typeof e.data?.text === "string" ? e.data.text : "";
+        if (e.type === "message_delta") assistant += text;
+        else if (e.type === "thought_delta") reasoning += text;
+        else if (e.type === "tool_call") {
+          const title = String(e.data?.title ?? "");
+          if (title) tools.push(title);
+        }
+      }
+      const toolPart =
+        tools.length > 0 ? `（工具 ${tools.length} 个: ${tools[0]}${tools.length > 1 ? " 等" : ""}）` : "";
+      const reply = assistant.replace(/\s+/g, " ").trim();
+      const thought = reasoning.replace(/\s+/g, " ").trim();
+      if (!reply && !thought && tools.length === 0) return null;
+      const body =
+        reply || (thought ? `（仅推理）${thought.slice(0, 50)}…` : "（无文本输出）");
+      return `${body.slice(0, 60)}${body.length > 60 ? "…" : ""}${toolPart}`;
+    };
+
+    // Split the prior-tail into turns for one-row-each summaries.
+    const priorTurns: GatewayEvent[][] = [];
+    let current: GatewayEvent[] = [];
+    for (const e of prior) {
+      if (e.type === "turn_started" && current.length > 0) {
+        priorTurns.push(current);
+        current = [e];
+      } else {
+        current.push(e);
+      }
+    }
+    if (current.length > 0) priorTurns.push(current);
+    // The tail may end inside the final turn — drop that partial chunk.
+    const earlier = priorTurns.slice(0, -1);
+    const shownEarlier = earlier.slice(-5);
+
+    const outline: string[] = [];
+    if (turnCount > 1) {
+      outline.push(`── 之前 ${turnCount - 1} 轮（摘要）──`);
+      for (const list of shownEarlier) {
+        const row = summarizeTurn(list);
+        if (row) outline.push(`  · ${row}`);
+      }
+      if (turnCount - 1 > shownEarlier.length) {
+        outline.push(`  …（更早的 ${turnCount - 1 - shownEarlier.length} 轮省略）`);
+      }
+    }
+    outline.push(`── 最后一轮 ──`);
+    const buffers = { assistant: "", reasoning: "" };
+    const flushDeltas = () => {
+      for (const kind of ["reasoning", "assistant"] as const) {
+        const compact = buffers[kind].replace(/\s+/g, " ").trim();
+        if (compact) {
+          outline.push(`${kind.padEnd(12)} ▸ ${compact.slice(0, 100)}${compact.length > 100 ? "…" : ""}`);
+        }
+        buffers[kind] = "";
+      }
+    };
+    for (const e of turn) {
+      const text = typeof e.data?.text === "string" ? e.data.text : "";
+      if (e.type === "message_delta") {
+        buffers.assistant += text;
+        continue;
+      }
+      if (e.type === "thought_delta") {
+        buffers.reasoning += text;
+        continue;
+      }
+      flushDeltas();
+      if (e.type === "tool_call" || e.type === "tool_call_update") {
+        const title = String(e.data?.title ?? "");
+        if (title) outline.push(`${e.type.padEnd(12)} ${title}`);
+      } else if (e.type === "permission_request") {
+        const toolCall = e.data?.toolCall as { title?: unknown } | undefined;
+        outline.push(`approval       ${String(toolCall?.title ?? "待确认")}`);
+      } else if (e.type === "turn_finished") {
+        outline.push(`── stop: ${String(e.data?.stopReason ?? "")} ──`);
+      }
+    }
+    flushDeltas();
+
+    setLog([
+      `↩ 会话 ${sessionId}（agent=${lastSession?.agentId ?? "—"}，共 ${turnCount} 轮，最后一轮 ${turn.length} 事件）`,
+      ...outline,
+      `↩ 载入完成。直接点「执行」即可在此会话上继续对话。`,
+    ]);
+  };
+
   // Load the last session for the current agent: adopt its id and rebuild the
   // final turn's full response into the response pane (no request replay).
   const loadLastSession = async () => {
@@ -202,14 +323,12 @@ export function ApiConsolePage() {
     setLoadingSession(true);
     setError(null);
     try {
-      const events = await getTranscript(lastSession.id);
+      // Server-side turn slicing: robust even when the final turn alone
+      // exceeds any fixed event window.
+      const { events: turn } = await getLastTurn(lastSession.id);
       setSessionId(lastSession.id);
+      adoptedRef.current = true; // next「执行」continues on this transcript
       setApprovalId(null);
-
-      // The last turn begins at its turn_started marker.
-      const starts = events.map((e, i) => (e.type === "turn_started" ? i : -1)).filter((i) => i >= 0);
-      const turnStart = starts.length > 0 ? (starts[starts.length - 1] as number) : 0;
-      const turn = events.slice(turnStart);
 
       // Rebuild the same aggregate the live stream would have produced.
       let content = "";
@@ -241,17 +360,7 @@ export function ApiConsolePage() {
         }
       }
 
-      // Console: compact replay of the tail, not the full request.
-      const tail = events.slice(-30);
-      setLog([
-        `↩ 已载入上次会话 ${lastSession.id}（agent=${lastSession.agentId}，事件 ${events.length} 条）`,
-        ...tail.map((e) => {
-          const text = typeof e.data?.text === "string" ? e.data.text : "";
-          const line = String(e.data?.title ?? text ?? "").replace(/\n/g, " ");
-          return `${e.type.padEnd(18)} ${line.slice(0, 72)}`;
-        }),
-        `↩ 载入完成。直接点「执行」即可在此会话上继续对话。`,
-      ]);
+      await refreshOutline(lastSession.id);
 
       setLastResponse({
         protocol: "openai",
@@ -581,6 +690,9 @@ data: [DONE]`,
     setLog([]);
     setSessionId(null);
     setApprovalId(null);
+    // A run that starts without an adopted session creates a fresh one.
+    adoptedRef.current = Boolean(sessionIdRef.current);
+    if (!sessionIdRef.current) sessionIdRef.current = null;
     // Text deltas arrive one token/phrase at a time; appending them keeps a reply
     // readable instead of printing one fragment per line.
     let openSegment = false;
@@ -691,6 +803,9 @@ data: [DONE]`,
           agent: agentId,
           workspace,
           input,
+          // Adopted sessions (载入上次会话 / previous run) have a transcript to
+          // probe; a freshly generated id has none — skip the guaranteed-404.
+          fresh: !adoptedRef.current,
           onEvent: (event: GatewayEvent) => {
             if (event.type === "session_path") {
               push(`session_path  ${String(event.data.path)}`);
@@ -723,6 +838,12 @@ data: [DONE]`,
 
       push("流程结束。会话保持打开，可在会话页继续。");
       setRunningSessions((n) => n + 1);
+      // Adopted session: refresh the load outline so the console reflects the
+      // turn that just happened (otherwise it keeps showing the stale snapshot
+      // from when the session was loaded, diverging from the response pane).
+      if (adoptedRef.current && sessionIdRef.current) {
+        void refreshOutline(sessionIdRef.current);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -734,6 +855,9 @@ data: [DONE]`,
   const approvalIdRef = useMemo(() => ({ current: null as string | null }), []);
   // Mirror of the sessionId state for runFlow closures (SSE callbacks, polling).
   const sessionIdRef = useMemo(() => ({ current: null as string | null }), []);
+  // Whether the current sessionId was adopted (载入上次会话) rather than freshly
+  // generated this run — adopted sessions have a transcript worth probing.
+  const adoptedRef = useMemo(() => ({ current: false }), []);
   useEffect(() => {
     approvalIdRef.current = approvalId;
   }, [approvalId]);
@@ -791,41 +915,87 @@ data: [DONE]`,
   )
     .slice()
     .sort(
-      (a, b) =>
+      byUserOrder(order, (a, b) =>
         (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9) ||
         a.id.localeCompare(b.id),
+      ),
     );
   const installedAgents = visibleAgents.filter((a) => a.state === "ready");
   const otherAgents = visibleAgents.filter((a) => a.state !== "ready");
   // Searching or selecting an unavailable agent must reveal the collapsed group.
   const othersOpen = showOthers || query.length > 0;
 
-  const renderAgent = (a: AgentInfo) => (
-    <button
-      key={a.id}
-      className={`ctx-item ${a.id === agentId ? "on" : ""} ${a.state !== "ready" ? "off" : ""}`}
-      onClick={() => {
-        if (a.id !== agentId) {
-          // Sessions are agent-scoped: switching agents drops any adopted session.
-          setAgentId(a.id);
-          setSessionId(null);
-          setLastResponse(null);
-          setLog([]);
-        }
-      }}
-      aria-pressed={a.id === agentId}
-    >
-      <span className="ctx-dot" aria-hidden="true" />
-      <span className="ctx-meta">
-        <span className="ctx-name">{a.id}</span>
-        <span className="ctx-sub">
-          {SOURCE_LABEL[a.source ?? ""] ?? a.source ?? "—"} ·{" "}
-          {STATE_LABEL[a.state] ?? a.state}
+  const applyOrder = (next: OrderMap): void => {
+    setOrder(next);
+    saveOrder(next);
+  };
+
+  const renderAgent = (a: AgentInfo) => {
+    const pinned = isOrdered(order, a.id);
+    const edge = orderEdges(order, a.id);
+    return (
+      <div
+        key={a.id}
+        className={`ctx-item-wrap ${pinned ? "pinned" : ""}`}
+      >
+        <button
+          className={`ctx-item ${a.id === agentId ? "on" : ""} ${a.state !== "ready" ? "off" : ""}`}
+          onClick={() => {
+            if (a.id !== agentId) {
+              // Sessions are agent-scoped: switching agents drops any adopted session.
+              setAgentId(a.id);
+              setSessionId(null);
+              setLastResponse(null);
+              setLog([]);
+            }
+          }}
+          aria-pressed={a.id === agentId}
+        >
+          <span className="ctx-dot" aria-hidden="true" />
+          <span className="ctx-meta">
+            <span className="ctx-name">{a.id}</span>
+            <span className="ctx-sub">
+              {SOURCE_LABEL[a.source ?? ""] ?? a.source ?? "—"} ·{" "}
+              {STATE_LABEL[a.state] ?? a.state}
+            </span>
+          </span>
+          <span className="ctx-tag">{STATE_LABEL[a.state] ?? a.state}</span>
+        </button>
+        <span className="ctx-order" role="group" aria-label={`调整 ${a.id} 的排序`}>
+          <button
+            className="ctx-order-btn"
+            onClick={() => applyOrder(pinned ? unpin(order, a.id) : pin(order, a.id))}
+            title={pinned ? "取消置顶" : "置顶"}
+            aria-label={pinned ? `取消置顶 ${a.id}` : `置顶 ${a.id}`}
+          >
+            {pinned ? <PushPin size={11} weight="fill" aria-hidden="true" /> : <PushPin size={11} aria-hidden="true" />}
+          </button>
+          {pinned && (
+            <>
+              <button
+                className="ctx-order-btn"
+                onClick={() => applyOrder(moveUp(order, a.id))}
+                disabled={edge.top}
+                title="上移"
+                aria-label={`上移 ${a.id}`}
+              >
+                <CaretUp size={11} aria-hidden="true" />
+              </button>
+              <button
+                className="ctx-order-btn"
+                onClick={() => applyOrder(moveDown(order, a.id))}
+                disabled={edge.bottom}
+                title="下移"
+                aria-label={`下移 ${a.id}`}
+              >
+                <CaretDown size={11} aria-hidden="true" />
+              </button>
+            </>
+          )}
         </span>
-      </span>
-      <span className="ctx-tag">{STATE_LABEL[a.state] ?? a.state}</span>
-    </button>
-  );
+      </div>
+    );
+  };
 
   return (
     <>
