@@ -7,6 +7,7 @@ import { registerA2ARoutes } from "../a2a/routes.js";
 import type { AppContext } from "../app.js";
 import { registerOpenAiRoutes } from "../compat/openai/routes.js";
 import { GatewayError, toGatewayError } from "../core/errors.js";
+import { registerCatalogRoutes } from "./routes.catalog.js";
 import { registerAgentRoutes } from "./routes.agents.js";
 import { registerApprovalRoutes } from "./routes.approvals.js";
 import { registerConfigRoutes } from "./routes.config.js";
@@ -59,6 +60,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
 
   registerSystemRoutes(app, ctx);
   registerAgentRoutes(app, ctx);
+  registerCatalogRoutes(app, ctx);
   registerSessionRoutes(app, ctx);
   registerMessageRoutes(app, ctx);
   registerApprovalRoutes(app, ctx);

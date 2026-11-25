@@ -1,4 +1,4 @@
-import type { AgentInfo, GatewayEvent, SessionConfigOption, SessionMeta } from "../types";
+import type { AgentInfo, GatewayEvent, InstallJob, SessionMeta } from "../types";
 
 export class ApiError extends Error {
   readonly code: string;
@@ -41,8 +41,14 @@ export function getAgent(id: string): Promise<AgentInfo> {
   return api<AgentInfo>(`/v1/agents/${encodeURIComponent(id)}`);
 }
 
-export function getDoctor(): Promise<{ cwd: string; webBuilt: boolean; agents: Record<string, number> }> {
-  return api("/v1/doctor");
+export function startInstall(id: string): Promise<{ job: InstallJob }> {
+  return api<{ job: InstallJob }>(`/v1/agents/${encodeURIComponent(id)}/install`, {
+    method: "POST",
+  });
+}
+
+export function getInstallJob(id: string): Promise<{ job: InstallJob }> {
+  return api<{ job: InstallJob }>(`/v1/agents/${encodeURIComponent(id)}/install`);
 }
 
 export function getSessions(): Promise<SessionMeta[]> {
@@ -74,19 +80,3 @@ export function getTranscript(id: string): Promise<GatewayEvent[]> {
   ).then((r) => r.events);
 }
 
-export function getConfig(id: string): Promise<SessionConfigOption[]> {
-  return api<{ configOptions: SessionConfigOption[] }>(
-    `/v1/sessions/${encodeURIComponent(id)}/config`,
-  ).then((r) => r.configOptions);
-}
-
-export function setConfig(
-  id: string,
-  configId: string,
-  value: string,
-): Promise<SessionConfigOption[]> {
-  return api<{ configOptions: SessionConfigOption[] }>(
-    `/v1/sessions/${encodeURIComponent(id)}/config`,
-    { method: "POST", body: JSON.stringify({ configId, value }) },
-  ).then((r) => r.configOptions);
-}

@@ -1,5 +1,21 @@
 export type AgentState = "ready" | "not_installed" | "unsupported" | "unknown";
 
+export type InstallSpec =
+  | { kind: "npm"; package: string; version?: string }
+  | { kind: "command"; line: string }
+  | { kind: "manual"; url: string };
+
+export interface InstallJob {
+  agentId: string;
+  state: "running" | "ok" | "failed";
+  startedAt: string;
+  finishedAt?: string;
+  command: string;
+  output: string;
+  exitCode?: number;
+  probe?: { ok: boolean; error?: string };
+}
+
 export interface AgentInfo {
   id: string;
   name: string;
@@ -15,6 +31,7 @@ export interface AgentInfo {
   invocation?: Record<string, Invocation>;
   snippets?: Record<string, string>;
   launchPreview?: string | null;
+  install?: InstallSpec | null;
   entry?: {
     launch: {
       kind: string;

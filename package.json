@@ -22,7 +22,8 @@
     "test:protocols": "tsx --test test/protocols.test.ts",
     "probe": "tsx scripts/probe-acp.ts",
     "typecheck:web": "tsc -p web/tsconfig.json",
-    "dev:web": "node scripts/build-web.mjs --watch"
+    "dev:web": "node scripts/build-web.mjs --watch",
+    "catalog:sync": "tsx scripts/sync-catalog.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.6.0",

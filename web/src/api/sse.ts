@@ -32,6 +32,11 @@ async function readSse(response: Response, onEvent: (event: GatewayEvent) => voi
   }
 }
 
+export interface StreamResult {
+  /** Parsed `chat.completion.chunk` frames, `[DONE]` excluded. */
+  chunks: Record<string, unknown>[];
+}
+
 export interface SendMessageOptions {
   sessionId: string;
   input: string;
@@ -45,13 +50,15 @@ export interface SendMessageOptions {
 }
 
 /**
- * Sends one turn through the OpenAI-compatible endpoint, then renders the rich
- * control-plane event feed (thoughts, tool calls, approvals) for the UI.
+ * Sends one turn through the OpenAI-compatible endpoint.
  *
- * The OpenAI stream itself is drained in the background; the timeline is driven
- * by `/v1/sessions/:id/events`, which still carries every gateway event.
+ * Two streams run in parallel:
+ *  - the OpenAI response body (captured here as `chunks`, which is what the
+ *    caller of the API actually receives);
+ *  - the control-plane event feed, used to render thoughts, tool calls and
+ *    approvals in the UI.
  */
-export async function streamMessage(opts: SendMessageOptions): Promise<void> {
+export async function streamMessage(opts: SendMessageOptions): Promise<StreamResult> {
   const response = await fetch("/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", "x-requested-with": "agent-gateway" },
@@ -86,8 +93,42 @@ export async function streamMessage(opts: SendMessageOptions): Promise<void> {
     data: { path, sessionId, contextMode },
   });
 
-  // The rich event feed is our source of truth; discard the OpenAI frames.
-  void response.text().catch(() => {});
+  const chunks: Record<string, unknown>[] = [];
+  const collectFrames = async (): Promise<void> => {
+    const reader = response.body?.getReader();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let index = buffer.indexOf("\n\n");
+      while (index >= 0) {
+        const frame = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        const data = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trim())
+          .join("\n");
+        if (data && data !== "[DONE]") {
+          try {
+            chunks.push(JSON.parse(data) as Record<string, unknown>);
+          } catch {
+            /* ignore malformed frame */
+          }
+        }
+        index = buffer.indexOf("\n\n");
+      }
+    }
+  };
+
+  const frameLoop = collectFrames().catch(() => {
+    /* frame capture is best effort; the event feed is authoritative for the UI */
+  });
 
   const controller = new AbortController();
   const abort = (): void => controller.abort();
@@ -108,6 +149,9 @@ export async function streamMessage(opts: SendMessageOptions): Promise<void> {
   } finally {
     opts.signal?.removeEventListener("abort", abort);
   }
+
+  await frameLoop;
+  return { chunks };
 }
 
 export async function subscribeEvents(

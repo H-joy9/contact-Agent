@@ -3,6 +3,12 @@ export type AgentStatus = "tested" | "listed";
 export type LaunchKind = "bundled" | "npx" | "binary" | "path";
 export type AgentState = "ready" | "not_installed" | "unsupported" | "unknown";
 
+/** How this agent can be installed on this machine, if we know a reliable way. */
+export type InstallSpec =
+  | { kind: "npm"; package: string; version?: string }
+  | { kind: "command"; line: string }
+  | { kind: "manual"; url: string };
+
 export interface AgentLaunch {
   kind: LaunchKind;
   bin?: string;
@@ -38,6 +44,7 @@ export interface AgentEntry {
   status: AgentStatus;
   detect: string[];
   launch: AgentLaunch;
+  install?: InstallSpec | null;
   requires?: string[];
   capabilities?: AgentCapabilities;
   profiles?: AgentProfile[];

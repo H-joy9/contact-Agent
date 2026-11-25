@@ -1,92 +1,701 @@
 {
-  "version": "2026-11-12",
+  "version": "2026.11.24-1e3a618",
+  "generatedAt": "2026-11-25T02:01:30.126Z",
+  "source": "https://github.com/agentclientprotocol/registry",
   "agents": [
+    {
+      "id": "agoragentic-acp",
+      "name": "Agoragentic",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "agoragentic-mcp",
+        "version": "1.3.0",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "agoragentic-mcp",
+        "version": "1.3.0"
+      }
+    },
+    {
+      "id": "amp-acp",
+      "name": "Amp",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "amp-acp"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "amp-acp.exe",
+        "args": []
+      }
+    },
+    {
+      "id": "antigravity-acp",
+      "name": "Google Antigravity",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "agy_acp_server"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "agy_acp_server.exe",
+        "args": []
+      }
+    },
+    {
+      "id": "auggie",
+      "name": "Auggie CLI",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@augmentcode/auggie",
+        "version": "0.37.0",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@augmentcode/auggie",
+        "version": "0.37.0"
+      }
+    },
+    {
+      "id": "autohand",
+      "name": "Autohand Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "autohand"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "autohand.exe",
+        "args": [
+          "--acp"
+        ]
+      }
+    },
+    {
+      "id": "bob",
+      "name": "Bob",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@ibm/bob",
+        "version": "2.1.0",
+        "args": [
+          "acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@ibm/bob",
+        "version": "2.1.0"
+      }
+    },
     {
       "id": "claude-acp",
       "name": "Claude Agent",
-      "source": "adapter",
       "status": "listed",
-      "detect": ["claude"],
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
       "launch": {
         "kind": "npx",
         "package": "@agentclientprotocol/claude-agent-acp",
-        "version": "0.106.0",
+        "version": "0.110.0",
         "args": []
       },
-      "requires": ["claude"],
-      "capabilities": {
-        "loadSession": true,
-        "sessionList": true,
-        "sessionFork": true,
-        "sessionResume": true,
-        "sessionStop": false,
-        "setModel": false,
-        "authMethods": ["terminal"]
+      "install": {
+        "kind": "npm",
+        "package": "@agentclientprotocol/claude-agent-acp",
+        "version": "0.110.0"
+      }
+    },
+    {
+      "id": "cline",
+      "name": "Cline",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "cline",
+        "version": "3.0.75",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "cline",
+        "version": "3.0.75"
+      }
+    },
+    {
+      "id": "codebuddy-code",
+      "name": "Codebuddy Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@tencent-ai/codebuddy-code",
+        "version": "2.186.0",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@tencent-ai/codebuddy-code",
+        "version": "2.186.0"
       }
     },
     {
       "id": "codex-acp",
       "name": "Codex",
-      "source": "adapter",
       "status": "listed",
-      "detect": ["codex"],
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
       "launch": {
         "kind": "npx",
         "package": "@agentclientprotocol/codex-acp",
-        "version": "2.6.0",
+        "version": "2.11.0",
         "args": []
       },
-      "requires": ["codex"],
-      "capabilities": {
-        "loadSession": true,
-        "sessionList": true,
-        "sessionFork": true,
-        "sessionResume": true,
-        "sessionStop": false,
-        "setModel": false,
-        "authMethods": ["agent"]
+      "install": {
+        "kind": "npm",
+        "package": "@agentclientprotocol/codex-acp",
+        "version": "2.11.0"
+      }
+    },
+    {
+      "id": "cortex-code",
+      "name": "Cortex Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "cortex"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "coco-1.0.73+180523.e6179a031de9-windows-amd64/cortex.exe",
+        "args": [
+          "acp",
+          "serve"
+        ]
+      }
+    },
+    {
+      "id": "corust-agent",
+      "name": "Corust Agent",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "corust-agent-acp"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "corust-agent-acp.exe",
+        "args": []
+      }
+    },
+    {
+      "id": "crow-cli",
+      "name": "crow-cli",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "crow-cli"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "crow-cli.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "cursor-agent.cmd"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "dist-package\\cursor-agent.cmd",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "deepagents",
+      "name": "DeepAgents",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "deepagents-acp",
+        "version": "0.1.7",
+        "args": []
+      },
+      "install": {
+        "kind": "npm",
+        "package": "deepagents-acp",
+        "version": "0.1.7"
+      }
+    },
+    {
+      "id": "devin",
+      "name": "Devin",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "devin"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "bin\\devin.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "dimcode",
+      "name": "DimCode",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "dimcode",
+        "version": "0.5.32",
+        "args": [
+          "acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "dimcode",
+        "version": "0.5.32"
+      }
+    },
+    {
+      "id": "dirac",
+      "name": "Dirac",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "dirac-cli",
+        "version": "0.6.1",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "dirac-cli",
+        "version": "0.6.1"
+      }
+    },
+    {
+      "id": "factory-droid",
+      "name": "Factory Droid",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "droid",
+        "version": "1.19.0",
+        "args": [
+          "exec",
+          "--output-format",
+          "acp-daemon"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "droid",
+        "version": "1.19.0"
       }
     },
     {
       "id": "gemini",
       "name": "Gemini CLI",
-      "source": "native",
       "status": "listed",
-      "detect": ["gemini"],
-      "launch": { "kind": "path", "bin": "gemini", "args": ["--acp"] },
       "requires": [],
-      "capabilities": {}
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@google/gemini-cli",
+        "version": "0.71.1",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@google/gemini-cli",
+        "version": "0.71.1"
+      }
     },
     {
-      "id": "qoder",
-      "name": "Qoder CLI",
-      "source": "native",
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
       "status": "listed",
-      "detect": ["qodercli"],
-      "launch": { "kind": "path", "bin": "qodercli", "args": ["--acp"] },
       "requires": [],
-      "capabilities": {}
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@github/copilot-language-server",
+        "version": "1.574.1",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@github/copilot-language-server",
+        "version": "1.574.1"
+      }
     },
     {
-      "id": "cursor",
-      "name": "Cursor",
-      "source": "native",
+      "id": "github-copilot-cli",
+      "name": "GitHub Copilot",
       "status": "listed",
-      "detect": ["cursor-agent"],
-      "launch": { "kind": "path", "bin": "cursor-agent", "args": ["acp"] },
       "requires": [],
-      "capabilities": {}
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@github/copilot",
+        "version": "1.0.115",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@github/copilot",
+        "version": "1.0.115"
+      }
+    },
+    {
+      "id": "glm-acp-agent",
+      "name": "GLM Agent",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "glm-acp-agent",
+        "version": "1.17.1",
+        "args": []
+      },
+      "install": {
+        "kind": "npm",
+        "package": "glm-acp-agent",
+        "version": "1.17.1"
+      }
+    },
+    {
+      "id": "goose",
+      "name": "goose",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "goose"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "goose-package\\goose.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "grok-build",
+      "name": "Grok Build",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@xai-official/grok",
+        "version": "1.0.93",
+        "args": [
+          "agent",
+          "stdio"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@xai-official/grok",
+        "version": "1.0.93"
+      }
+    },
+    {
+      "id": "harn",
+      "name": "Harn",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "harn"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "harn.exe",
+        "args": [
+          "serve",
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "junie",
+      "name": "Junie",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "junie"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "junie/junie.exe",
+        "args": [
+          "--acp=true"
+        ]
+      }
+    },
+    {
+      "id": "kilo",
+      "name": "Kilo",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@kilocode/cli",
+        "version": "7.8.32",
+        "args": [
+          "acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@kilocode/cli",
+        "version": "7.8.32"
+      }
+    },
+    {
+      "id": "kimchi",
+      "name": "Kimchi",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "kimchi"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "bin/kimchi.exe",
+        "args": [
+          "--mode",
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi CLI (Legacy)",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "kimi"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "kimi.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "kimi-code",
+      "name": "Kimi Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@moonshot-ai/kimi-code",
+        "version": "2.7.3",
+        "args": [
+          "acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@moonshot-ai/kimi-code",
+        "version": "2.7.3"
+      }
+    },
+    {
+      "id": "kiro",
+      "name": "Kiro CLI",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "kiro-cli"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "kirocli/bin/kiro-cli",
+        "args": [
+          "acp",
+          "--agent-engine=v3"
+        ]
+      }
+    },
+    {
+      "id": "minimax-code",
+      "name": "MiniMax Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@minimax-ai/code-acp",
+        "version": "0.7.9",
+        "args": [
+          "acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@minimax-ai/code-acp",
+        "version": "0.7.9"
+      }
+    },
+    {
+      "id": "mistral-vibe",
+      "name": "Mistral Vibe",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "vibe-acp"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "vibe-acp.exe",
+        "args": []
+      }
     },
     {
       "id": "mock",
       "name": "Mock Agent (test)",
       "source": "native",
       "status": "tested",
-      "detect": ["node"],
+      "detect": [
+        "node"
+      ],
       "launch": {
         "kind": "path",
         "bin": "node",
-        "args": ["${ROOT}/test/mock-agent.mjs"]
+        "args": [
+          "${ROOT}/test/mock-agent.mjs"
+        ]
       },
       "requires": [],
       "capabilities": {
@@ -97,6 +706,203 @@
         "sessionStop": false,
         "setModel": false,
         "authMethods": []
+      }
+    },
+    {
+      "id": "muse-code",
+      "name": "Muse Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "muse"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "muse.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "nova",
+      "name": "Nova",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@compass-ai/nova",
+        "version": "1.1.68",
+        "args": [
+          "acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@compass-ai/nova",
+        "version": "1.1.68"
+      }
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "opencode"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "opencode.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "pi-acp",
+      "name": "pi ACP",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "pi-acp",
+        "version": "0.0.35",
+        "args": []
+      },
+      "install": {
+        "kind": "npm",
+        "package": "pi-acp",
+        "version": "0.0.35"
+      }
+    },
+    {
+      "id": "poolside",
+      "name": "Poolside",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "pool-windows-amd64"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "pool-windows-amd64.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "qoder",
+      "name": "Qoder CLI",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@qoder-ai/qodercli",
+        "version": "1.1.97",
+        "args": [
+          "--acp"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@qoder-ai/qodercli",
+        "version": "1.1.97"
+      }
+    },
+    {
+      "id": "qwen-code",
+      "name": "Qwen Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@qwen-code/qwen-code",
+        "version": "0.28.4",
+        "args": [
+          "--acp",
+          "--experimental-skills"
+        ]
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@qwen-code/qwen-code",
+        "version": "0.28.4"
+      }
+    },
+    {
+      "id": "sigit",
+      "name": "siGit Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "adapter",
+      "detect": [],
+      "launch": {
+        "kind": "npx",
+        "package": "@smbcloud/sigit",
+        "version": "1.7.10",
+        "args": []
+      },
+      "install": {
+        "kind": "npm",
+        "package": "@smbcloud/sigit",
+        "version": "1.7.10"
+      }
+    },
+    {
+      "id": "stakpak",
+      "name": "Stakpak",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "stakpak"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "stakpak.exe",
+        "args": [
+          "acp"
+        ]
+      }
+    },
+    {
+      "id": "vtcode",
+      "name": "VT Code",
+      "status": "listed",
+      "requires": [],
+      "capabilities": {},
+      "source": "native",
+      "detect": [
+        "vtcode"
+      ],
+      "launch": {
+        "kind": "binary",
+        "bin": "vtcode.exe",
+        "args": [
+          "acp"
+        ]
       }
     }
   ]

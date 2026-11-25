@@ -1174,7 +1174,6 @@ contact-Agent/
 │     │  └─ sse.ts                 # OpenAI 流式调用 + 控制面事件订阅
 │     ├─ pages/
 │     │  ├─ ApiConsolePage.tsx     # 默认页：双协议切换构建器 + 实际执行
-│     │  ├─ ChatPage.tsx           # 连通性测试
 │     │  ├─ AgentsPage.tsx
 │     │  └─ SessionsPage.tsx
 │     ├─ components/
@@ -1184,8 +1183,8 @@ contact-Agent/
 │     │  ├─ ApprovalDrawer.tsx
 │     │  ├─ AgentStatusBadge.tsx
 │     │  ├─ InvocationSnippet.tsx
-│     │  ├─ ConfigBar.tsx
-│     │  └─ Composer.tsx
+│     │  ├─ Splitter.tsx
+│     │  └─ Toast.tsx
 │     ├─ lib/
 │     │  └─ timeline.ts            # 事件 → UI Item
 │     └─ styles.css                # 双主题语义 token

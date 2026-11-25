@@ -1,4 +1,5 @@
 import {
+  DownloadSimple,
   ArrowClockwise,
   Check,
   CheckCircle,
@@ -9,11 +10,12 @@ import {
   Robot,
   TerminalWindow,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
-import { getAgent, getAgents } from "../api/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, getAgent, getAgents, getInstallJob, startInstall } from "../api/client";
 import { AgentStatusBadge, SourceBadge } from "../components/AgentStatusBadge";
 import { InvocationSnippet } from "../components/InvocationSnippet";
-import type { AgentInfo } from "../types";
+import { ToastHost, useToasts } from "../components/Toast";
+import type { AgentInfo, InstallJob } from "../types";
 
 type Filter = "all" | "ready" | "not_installed" | "unsupported";
 
@@ -45,6 +47,63 @@ export function AgentsPage() {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [copied, setCopied] = useState(false);
+  const [copiedInstall, setCopiedInstall] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [installJob, setInstallJob] = useState<InstallJob | null>(null);
+  const installPollRef = useRef<number | null>(null);
+  const { toasts, notify, dismiss } = useToasts();
+  const [checking, setChecking] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [catalog, setCatalog] = useState<{
+    upToDate: boolean;
+    local: { version: string | null; agents: number; ageDays: number | null };
+    upstream: { version: string | null };
+  } | null>(null);
+
+  const checkCatalog = async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      setCatalog(await api("/v1/catalog/check"));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const syncCatalog = async () => {
+    setSyncing(true);
+    setError(null);
+    try {
+      const result = await api<{ agents: number; version: string }>("/v1/catalog/sync?apply=true", {
+        method: "POST",
+      });
+      setCatalog({
+        upToDate: true,
+        local: { version: result.version, agents: result.agents, ageDays: 0 },
+        upstream: { version: result.version },
+      });
+      await load();
+      // Registry commit hash stays internal (snapshot `version` field) — the
+      // toast only reports what the user cares about: how many agents synced.
+      notify("success", `目录已同步：${result.agents} 个 agent`);
+    } catch (err) {
+      notify("error", `同步失败：${(err as Error).message}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  // No network on mount. The button starts as「检查更新」; the first click runs
+  // the upstream check, later clicks run the actual sync when one is available.
+  const onCatalogAction = async () => {
+    if (!catalog) {
+      await checkCatalog();
+      return;
+    }
+    await syncCatalog();
+  };
 
   const load = async (refresh = false) => {
     setLoading(true);
@@ -65,12 +124,84 @@ export function AgentsPage() {
     setSelected(id);
     setDetail(null);
     setCopied(false);
+    setCopiedInstall(false);
+    setInstallJob(null);
+    if (installPollRef.current !== null) {
+      window.clearInterval(installPollRef.current);
+      installPollRef.current = null;
+    }
     try {
       setDetail(await getAgent(id));
     } catch (err) {
       setError((err as Error).message);
     }
   };
+
+  const installSpec = detail?.install ?? null;
+  const installCommand =
+    installSpec?.kind === "npm"
+      ? `npm install -g ${installSpec.package}${installSpec.version ? `@${installSpec.version}` : ""}`
+      : installSpec?.kind === "command"
+        ? installSpec.line
+        : installSpec?.kind === "manual"
+          ? installSpec.url
+          : "";
+
+  // Fire the install, then poll the job until it leaves "running".
+  const install = async () => {
+    if (!detail || installing) return;
+    setInstalling(true);
+    setError(null);
+    try {
+      const { job } = await startInstall(detail.id);
+      setInstallJob(job);
+      if (installPollRef.current !== null) window.clearInterval(installPollRef.current);
+      installPollRef.current = window.setInterval(async () => {
+        try {
+          const poll = await getInstallJob(detail.id);
+          setInstallJob(poll.job);
+          if (poll.job.state !== "running" && installPollRef.current !== null) {
+            window.clearInterval(installPollRef.current);
+            installPollRef.current = null;
+            if (poll.job.state === "ok") {
+              // npm succeeded; the server then probed the agent over ACP.
+              if (poll.job.probe?.ok) {
+                notify("success", `${detail.name} 安装完成，ACP 握手通过，可直接使用`);
+              } else {
+                notify(
+                  "error",
+                  `${detail.name} 已安装，但 ACP 握手失败${poll.job.probe?.error ? `：${poll.job.probe.error}` : ""}`,
+                );
+              }
+              await load(true);
+              if (poll.job.probe?.ok) {
+                // Refresh the open detail panel so the state badge flips to ready.
+                try {
+                  setDetail(await getAgent(detail.id));
+                } catch {
+                  /* detail refresh is cosmetic */
+                }
+              }
+            } else {
+              notify("error", `${detail.name} 安装失败：npm 退出码 ${poll.job.exitCode ?? "?"}`);
+            }
+          }
+        } catch {
+          /* poll errors are transient; next tick retries */
+        }
+      }, 2000);
+    } catch (err) {
+      notify("error", `安装失败：${(err as Error).message}`);
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (installPollRef.current !== null) window.clearInterval(installPollRef.current);
+    };
+  }, []);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -100,6 +231,7 @@ export function AgentsPage() {
 
   return (
     <div className="page">
+      <ToastHost toasts={toasts} onDismiss={dismiss} />
       {error && (
         <div className="alert danger" role="alert">
           <span>{error}</span>
@@ -112,11 +244,46 @@ export function AgentsPage() {
           <h1>Agents</h1>
           <p>本机发现的编码 Agent。状态、能力与统一调用方式都在这里。</p>
         </div>
-        <button className="btn secondary" onClick={() => void load(true)} disabled={loading}>
-          <ArrowClockwise size={16} className={loading ? "spin" : ""} aria-hidden="true" />
-          {loading ? "扫描中…" : "重新扫描"}
-        </button>
+        <div className="header-actions">
+          <button className="btn secondary" onClick={() => void load(true)} disabled={loading}>
+            <ArrowClockwise size={16} className={loading ? "spin" : ""} aria-hidden="true" />
+            {loading ? "扫描中…" : "重新扫描"}
+          </button>
+          <button
+            className="btn secondary"
+            onClick={() => void onCatalogAction()}
+            disabled={checking || syncing || (catalog?.upToDate ?? false)}
+            title={
+              catalog?.upToDate
+                ? "快照已是最新"
+                : catalog
+                  ? `上游 ${catalog.upstream.version ?? "?"} · 本地 ${catalog.local.version ?? "?"}（${catalog.local.agents} 个 agent）`
+                  : undefined
+            }
+          >
+            <DownloadSimple size={16} className={syncing ? "spin" : ""} aria-hidden="true" />
+            {checking
+              ? "检查中…"
+              : syncing
+                ? "同步中…"
+                : catalog
+                  ? catalog.upToDate
+                    ? "已是最新"
+                    : "同步官方目录"
+                  : "检查更新"}
+          </button>
+        </div>
       </header>
+
+      {catalog && !catalog.upToDate && (
+        <div className="alert warning" role="status">
+          <span>
+            官方目录有更新：本地 {catalog.local.version ?? "无"}（{catalog.local.agents} 个 agent，
+            {catalog.local.ageDays ?? "?"} 天前同步）→ 上游 {catalog.upstream.version ?? "?"}。
+            点击「同步官方目录」拉取；也可以在命令行运行 <code className="mono">npm run catalog:sync</code>。
+          </span>
+        </div>
+      )}
 
       <div className="agents-layout">
         <section className="panel agent-list">
@@ -281,6 +448,67 @@ export function AgentsPage() {
                   这是网关在本机拉起 Agent 的方式，不是对外 API。
                 </p>
               </div>
+
+              {installSpec && (
+                <div className="detail-section">
+                  <h3>
+                    <DownloadSimple size={15} aria-hidden="true" />
+                    安装
+                  </h3>
+                  <div className="code-block">
+                    <code>{installCommand}</code>
+                    <button
+                      className="icon-btn"
+                      aria-label="复制安装命令"
+                      onClick={() => void copyLaunch(installCommand)}
+                    >
+                      {copiedInstall ? (
+                        <Check size={15} aria-hidden="true" />
+                      ) : (
+                        <Copy size={15} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  {/* Only a confirmed probe (ready) suppresses the button —
+                      "unknown" just means npx exists, the package may be missing. */}
+                  {detail.state === "ready" ? (
+                    <p className="muted small">本机已检测到该 Agent，重装通常没有必要。</p>
+                  ) : installSpec.kind === "npm" ? (
+                    <>
+                      <button
+                        className="btn primary sm install-btn"
+                        onClick={() => void install()}
+                        disabled={installing || installJob?.state === "running"}
+                      >
+                        <DownloadSimple size={14} className={installing ? "spin" : ""} aria-hidden="true" />
+                        {installJob?.state === "running"
+                          ? "安装中…（npm install 可能耗时几分钟）"
+                          : installing
+                            ? "提交中…"
+                            : detail.state === "unknown"
+                              ? `重新安装（npm install -g ${installSpec.package}）`
+                              : `一键安装（npm install -g ${installSpec.package}）`}
+                      </button>
+                      {installJob && installJob.state !== "running" && (
+                        <p className={`muted small ${installJob.state === "failed" ? "install-error" : ""}`}>
+                          {installJob.state === "ok"
+                            ? installJob.probe?.ok
+                              ? "安装完成，ACP 握手通过——网关已确认这个 Agent 可启动、可建会话。"
+                              : `安装完成，但 ACP 握手未通过${installJob.probe?.error ? `：${installJob.probe.error}` : "（可能是 CLI 需要登录或首次初始化）"}。`
+                            : `npm 退出码 ${installJob.exitCode ?? "?"}。`}
+                        </p>
+                      )}
+                      {installJob?.output && installJob.state === "failed" && (
+                        <pre className="install-output">{installJob.output}</pre>
+                      )}
+                    </>
+                  ) : (
+                    <p className="muted small">
+                      该 Agent 不支持自动安装，请使用上面的命令手动安装后重新扫描。
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="detail-section">
                 <h3>能力</h3>

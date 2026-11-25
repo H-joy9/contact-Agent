@@ -4,6 +4,7 @@ import type { AppContext } from "../app.js";
 import { probeAgent } from "../core/acp-host.js";
 import { GatewayError } from "../core/errors.js";
 import { resolveLaunch } from "../agents/launcher.js";
+import { getInstallJob, resolveInstallSpec, startInstall } from "../agents/installer.js";
 import { nowIso } from "../util/time.js";
 import { ROUTES, invocationFor, snippetsFor } from "./routes.js";
 
@@ -78,8 +79,35 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
     return {
       ...agent,
       launchPreview,
+      install: agent.entry?.install ?? null,
       invocation: invocationFor(id),
       snippets: snippetsFor(id, base),
     };
+  });
+
+  // Starts (or joins) the background install job for this agent. The package
+  // name comes from the catalog, never from the request.
+  app.post("/v1/agents/:id/install", async (request) => {
+    const { id } = request.params as { id: string };
+    const spec = resolveInstallSpec(id);
+    if (!spec) {
+      throw new GatewayError("INVALID_REQUEST", `no install recipe for agent: ${id}`);
+    }
+    if (spec.kind !== "npm") {
+      throw new GatewayError("INVALID_REQUEST", `agent ${id} requires manual install`, {
+        hint: spec.kind === "command" ? spec.line : spec.url,
+      });
+    }
+    const job = startInstall(id, spec, { dataRoot: ctx.config.dataDir });
+    return { job };
+  });
+
+  app.get("/v1/agents/:id/install", async (request) => {
+    const { id } = request.params as { id: string };
+    const job = getInstallJob(id);
+    if (!job) {
+      throw new GatewayError("AGENT_NOT_FOUND", `no install job for agent: ${id}`);
+    }
+    return { job };
   });
 }

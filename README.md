@@ -22,9 +22,8 @@ Web UI 是开发者控制台，默认页即 API 控制台（请求构建器 + �
   （OpenAI：发送消息 → 审批 → 中断 → 配置 → 历史 → 关闭；A2A：发送任务 → 查询 → 列出 → 取消 → 审批续跑 → 配置 → 历史 → 关闭），
   每步带方法徽标、请求体、响应示例、一键复制（URL / curl bash / curl PowerShell），
   以及「实际执行」面板向真实网关跑一次完整调用
-- Agent 资源侧栏：`GET /v1/agents` 的可视化，点击即选中为 `agent` 参数
-- 连通性测试（次级）：用真实 Agent 走一遍完整链路（建会话 → 消息 → 审批 → 结束），
-  验证网关与各 Agent 的连通性；含流式时间线、执行过程折叠、审批抽屉、模型切换
+- Agent 资源侧栏：`GET /v1/agents` 的可视化（已安装/未安装分组，可搜索），点击即选中为 `agent` 参数；
+  顶部「检查更新」对照官方 registry，一键同步（成功静默，失败 toast）
 - Agents 页：能力矩阵与启动命令
 - 历史页：transcript 抽屉、恢复
 
@@ -58,10 +57,10 @@ npm run dev:web    # 前端（esbuild watch）
 ## UI
 
 - Swiss 极简亮色默认（冷灰 + 靛蓝强调）+ 深色主题切换，JetBrains Mono + IBM Plex Sans
-- 侧边导航分组：控制台（API 控制台 / 连通性测试）与资源（Agents / 历史会话），
-  激活态为白底卡片；页脚仅主题切换按钮
-- 会话页：流式时间线、工具卡片、diff、审批抽屉、上下文栏
-- Agents 页：搜索/筛选、状态、能力矩阵、启动命令、调用片段
+- 侧边导航：API 控制台 / Agents / 历史会话，workbench 分栏骨架（Agent 列表、
+  请求/响应、控制台均可拖拽调宽，键盘可操作，双击复位）
+- 控制台：协议切换、请求/响应上下分栏、控制台日志、审批自动处理、累积式流式渲染
+- Agents 页：搜索/筛选、已安装分组、状态、能力矩阵、启动命令、调用片段、目录同步
 - 历史页：状态筛选、transcript 抽屉、恢复/删除
 - 图标使用 Phosphor SVG（无 emoji 图标）
 - 支持键盘焦点、Escape 关闭抽屉、`prefers-reduced-motion`、移动端单列布局（侧栏折叠为顶栏）
@@ -229,20 +228,34 @@ Qoder 已实测（model / mode / reasoning_effort）。
 
 ## Agent 发现与接入
 
-`catalog/registry.snapshot.json` 内置：
+`catalog/registry.snapshot.json` 由**官方 ACP registry** 同步而来
+（`github.com/agentclientprotocol/registry`，Apache-2.0，当前收录 46 个 Agent）：
 
-| Agent | 形态 | 启动 |
+```bash
+npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
+```
+
+同步脚本只做**元数据翻译**，不安装、不下载、不信任任何东西：
+
+| 官方 `distribution` | 转成我们的 `launch` | 推导出的 `source` |
 |---|---|---|
-| Claude Agent | adapter | `npx -y @agentclientprotocol/claude-agent-acp@0.106.0` |
-| Codex | adapter | `npx -y @agentclientprotocol/codex-acp@2.6.0` |
-| Gemini CLI | native | `gemini --acp` |
-| Qoder CLI | native | `qodercli --acp` |
-| Cursor | native | `cursor-agent acp` |
-| Mock Agent | native | `node test/mock-agent.mjs` |
+| `npx { package, args }` | `{ kind: "npx", package, version, args }` | `adapter`（包装包） |
+| `binary { <os>-<arch>: { cmd, args } }` | `{ kind: "binary", bin, args }` | `native`（厂商自带 CLI） |
 
-- 发现对象与启动对象分开存：`detect` 用来找 CLI，`launch` 用来启动入口。
-- 本地新增或覆盖：编辑 `catalog/overrides.json`。
-- 发现结果状态：`ready` / `not_installed` / `unsupported` / `unknown`。
+- **同步条目一律标 `status: "listed"`**（未验证），机器特定路径写在 `catalog/overrides.json` 里覆盖
+- `mock` 等仓库本地条目在同步时会被保留
+- 发现对象与启动对象分开存：`detect` 找 CLI，`launch` 起入口
+
+发现结果状态：
+
+| 状态 | 含义 |
+|---|---|
+| `ready` | 本机已安装，可直接建会话（claude-acp / qoder / mock） |
+| `unknown` | `npx` 分发——首次启动才下载，尚未验证（22 个） |
+| `not_installed` | 二进制分发但本机没有（20 个） |
+| `unsupported` | PATH 上有同名 CLI，但 catalog 没适配（如 `claude`） |
+
+> `npx` 条目之所以不算 `ready`：`npx` 只证明 npx 存在，不证明包已安装。把它们标成"可用"会误导调用方。
 
 ---
 

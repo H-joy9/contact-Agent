@@ -35,8 +35,8 @@ with sync_playwright() as p:
 
     cleanup_active(page)
     page.goto(BASE, wait_until="networkidle")
-    # default route is now the API console
-    page.wait_for_selector("text=统一 Agent API", timeout=20000)
+    # default route is the workbench-style API console
+    page.wait_for_selector(".wtabs", timeout=20000)
     page.wait_for_selector("text=发送消息", timeout=20000)
     page.screenshot(path=f"{OUT}/00-api-console.png", full_page=True)
 
@@ -49,29 +49,20 @@ with sync_playwright() as p:
     page.click("button[role='tab']:has-text('OpenAI 兼容')")
     page.wait_for_selector("text=发送消息", timeout=20000)
 
-    page.click("a[href='#/chat']")
-    page.wait_for_selector("text=连通性测试", timeout=20000)
+    # Console flow: pick the mock agent, execute a real OpenAI turn end-to-end
+    page.fill("input[aria-label='搜索 agent']", "mock")
+    page.click(".ctx-item:has-text('mock')")
+    page.fill("textarea[aria-label='消息内容']", "hello from browser")
     page.screenshot(path=f"{OUT}/01-setup.png", full_page=True)
+    page.click("button:has-text('执行')")
 
-    page.select_option("select", "mock")
-    assert page.input_value("input"), "workspace was not prefilled"
-    page.click("button:has-text('创建会话')")
-    page.wait_for_selector("text=结束测试", timeout=20000)
+    page.wait_for_selector("text=流程结束", timeout=30000)
+    page.wait_for_timeout(800)
+    page.screenshot(path=f"{OUT}/02-run.png", full_page=True)
+    page.wait_for_selector("text=chat.completion", timeout=20000)
 
-    page.fill("textarea", "hello from browser")
-    page.click("button:has-text('发送')")
-
-    page.wait_for_selector("text=需要你确认", timeout=20000)
-    page.wait_for_timeout(350)
-    page.screenshot(path=f"{OUT}/02-approval.png", full_page=True)
-    page.click("button:has-text('允许一次')")
-
-    page.wait_for_selector(".turn-end", timeout=20000)
-    page.wait_for_selector("text=完成。", timeout=20000)
-    page.screenshot(path=f"{OUT}/03-chat.png", full_page=True)
-
-    page.click("button:has-text('结束测试')")
-    page.wait_for_selector("text=连通性测试", timeout=20000)
+    # cleanup: remove the console-created session
+    cleanup_active(page)
 
     page.click("a[href='#/agents']")
     page.wait_for_selector(".agent-row:has-text('Mock Agent')", timeout=20000)

@@ -11,7 +11,7 @@ const AGENT_LABELS: Record<string, string> = {
   ready: "可用",
   not_installed: "未安装",
   unsupported: "未适配",
-  unknown: "未知",
+  unknown: "未验证",
 };
 
 const AGENT_ICONS: Record<string, typeof CheckCircle> = {

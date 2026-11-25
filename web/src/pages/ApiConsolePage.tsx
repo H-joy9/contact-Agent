@@ -1,5 +1,6 @@
 import {
   ArrowsInCardinal,
+  CaretDown,
   Check,
   ClockCounterClockwise,
   Code,
@@ -9,6 +10,7 @@ import {
   Info,
   Keyhole,
   Lock,
+  MagnifyingGlass,
   PaperPlaneTilt,
   Play,
   Robot,
@@ -23,6 +25,73 @@ import { api, getAgents, getSessions, interruptSession, resolveApproval } from "
 import { streamMessage } from "../api/sse";
 import type { AgentInfo, ApprovalOption, GatewayEvent } from "../types";
 import { AgentStatusBadge } from "../components/AgentStatusBadge";
+import { Splitter } from "../components/Splitter";
+import { LIMITS, defaultSizes, loadSizes, saveSizes, type PaneSizes } from "../lib/layout";
+
+const STATE_LABEL: Record<string, string> = {
+  ready: "可用",
+  unknown: "未验证",
+  not_installed: "未安装",
+  unsupported: "未适配",
+};
+
+const SOURCE_LABEL: Record<string, string> = {
+  native: "原生",
+  adapter: "适配器",
+};
+
+/** What the caller of the API actually receives, kept for the response view. */
+interface ApiResponseView {
+  protocol: "openai" | "a2a";
+  status: number;
+  durationMs: number;
+  /** Aggregated JSON payload (chat.completion object or A2A task). */
+  payload: unknown;
+  /** Raw wire frames, for copy/paste debugging. */
+  frames: Record<string, unknown>[];
+}
+
+/** Rebuilds the non-streaming shape from a streamed chunk list. */
+function aggregateCompletion(
+  chunks: Record<string, unknown>[],
+): Record<string, unknown> {
+  let content = "";
+  let reasoning = "";
+  let id = "";
+  let model = "";
+  let usage: unknown;
+  let finish = "stop";
+
+  for (const chunk of chunks) {
+    if (typeof chunk.id === "string" && !id) id = chunk.id;
+    if (typeof chunk.model === "string" && !model) model = chunk.model;
+    if (chunk.usage) usage = chunk.usage;
+    const choice = (chunk.choices as Record<string, unknown>[] | undefined)?.[0];
+    if (!choice) continue;
+    const delta = (choice.delta ?? {}) as Record<string, unknown>;
+    if (typeof delta.content === "string") content += delta.content;
+    if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
+    if (typeof choice.finish_reason === "string") finish = choice.finish_reason;
+  }
+
+  return {
+    id,
+    object: "chat.completion",
+    model,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content,
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
+        },
+        finish_reason: finish,
+      },
+    ],
+    ...(usage ? { usage } : {}),
+  };
+}
 
 type Step = {
   id: string;
@@ -72,9 +141,28 @@ export function ApiConsolePage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [approvalId, setApprovalId] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [copiedSessionId, setCopiedSessionId] = useState(false);
 
   const [activeAgents, setActiveAgents] = useState(0);
   const [runningSessions, setRunningSessions] = useState(0);
+  const [sizes, setSizes] = useState<PaneSizes>(() => loadSizes());
+  const [lastResponse, setLastResponse] = useState<ApiResponseView | null>(null);
+  const [agentQuery, setAgentQuery] = useState("");
+  const [showOthers, setShowOthers] = useState(false);
+
+  useEffect(() => {
+    saveSizes(sizes);
+  }, [sizes]);
+
+  // Selecting an unavailable agent must reveal the collapsed group.
+  useEffect(() => {
+    const current = agents.find((a) => a.id === agentId);
+    if (current && current.state !== "ready") setShowOthers(true);
+  }, [agentId, agents]);
+
+  const setPane = <K extends keyof PaneSizes>(key: K, value: PaneSizes[K]): void => {
+    setSizes((prev) => ({ ...prev, [key]: value }));
+  };
 
   useEffect(() => {
     void (async () => {
@@ -331,6 +419,16 @@ data: [DONE]`,
     }
   };
 
+  const copySessionId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopiedSessionId(true);
+      setTimeout(() => setCopiedSessionId(false), 1500);
+    } catch {
+      /* clipboard unavailable */
+    }
+  };
+
   const urlOf = (s: Step): string => `${window.location.origin}${s.path}`;
 
   /**
@@ -363,7 +461,27 @@ data: [DONE]`,
     setLog([]);
     setSessionId(null);
     setApprovalId(null);
-    const push = (line: string) => setLog((prev) => [...prev, line]);
+    // Text deltas arrive one token/phrase at a time; appending them keeps a reply
+    // readable instead of printing one fragment per line.
+    let openSegment = false;
+    const push = (line: string) => {
+      openSegment = false;
+      setLog((prev) => [...prev, line]);
+    };
+    const appendDelta = (text: string) => {
+      if (!text) return;
+      if (!openSegment) {
+        openSegment = true;
+        setLog((prev) => [...prev, `▸ ${text}`]);
+        return;
+      }
+      setLog((prev) => {
+        if (prev.length === 0) return [`▸ ${text}`];
+        const next = [...prev];
+        next[next.length - 1] = `${next[next.length - 1] ?? ""}${text}`;
+        return next;
+      });
+    };
 
     const callerSessionId = `api-console-${Date.now().toString(36)}`;
     try {
@@ -377,6 +495,7 @@ data: [DONE]`,
 
         push(`POST /agents/${agentId}/a2a  message/send  contextId=${callerSessionId}`);
         setSessionId(callerSessionId);
+        const a2aStartedAt = performance.now();
 
         const sent = await a2aCall({
           jsonrpc: "2.0",
@@ -431,12 +550,21 @@ data: [DONE]`,
           .map((part) => String(part.text ?? ""))
           .join("");
         if (text) push(`artifact  ${text.slice(0, 60)}`);
+
+        setLastResponse({
+          protocol: "a2a",
+          status: 200,
+          durationMs: Math.round(performance.now() - a2aStartedAt),
+          payload: task,
+          frames: [],
+        });
       } else {
         push(`POST /v1/chat/completions  sessionId=${callerSessionId}`);
         setSessionId(callerSessionId);
 
         push(`SSE 读取中…`);
-        await streamMessage({
+        const startedAt = performance.now();
+        const { chunks } = await streamMessage({
           sessionId: callerSessionId,
           agent: agentId,
           workspace,
@@ -453,13 +581,21 @@ data: [DONE]`,
                 .then(() => push(`204 审批已提交`))
                 .catch((err: Error) => push(`审批失败：${err.message}`));
             } else if (event.type === "message_delta") {
-              push(`message_delta  ${String(event.data.text ?? "").slice(0, 40)}`);
+              appendDelta(String(event.data.text ?? ""));
             } else if (event.type === "tool_call") {
               push(`tool_call  ${String(event.data.title ?? "")}`);
             } else if (event.type === "turn_finished") {
               push(`turn_finished  stopReason=${String(event.data.stopReason ?? "")}`);
             }
           },
+        });
+
+        setLastResponse({
+          protocol: "openai",
+          status: 200,
+          durationMs: Math.round(performance.now() - startedAt),
+          payload: aggregateCompletion(chunks),
+          frames: chunks,
         });
       }
 
@@ -494,86 +630,197 @@ data: [DONE]`,
     }
   };
 
+  const bodyLines = (step.body || "（无请求体）").split("\n").length;
+  const gutter = Array.from({ length: Math.max(bodyLines, 6) }, (_, i) => i + 1).join("\n");
+  const respBody = lastResponse ? JSON.stringify(lastResponse.payload, null, 2) : "";
+  const respGutter = Array.from(
+    { length: Math.max(respBody.split("\n").length, 6) },
+    (_, i) => i + 1,
+  ).join("\n");
+  const readyCount = agents.filter((a) => a.state === "ready").length;
+  const query = agentQuery.trim().toLowerCase();
+  const STATE_RANK: Record<string, number> = {
+    ready: 0,
+    unknown: 1,
+    not_installed: 2,
+    unsupported: 3,
+  };
+  const visibleAgents = (query
+    ? agents.filter((a) =>
+        [a.id, a.name, a.state, a.source ?? ""].some((v) =>
+          String(v).toLowerCase().includes(query),
+        ),
+      )
+    : agents
+  )
+    .slice()
+    .sort(
+      (a, b) =>
+        (STATE_RANK[a.state] ?? 9) - (STATE_RANK[b.state] ?? 9) ||
+        a.id.localeCompare(b.id),
+    );
+  const installedAgents = visibleAgents.filter((a) => a.state === "ready");
+  const otherAgents = visibleAgents.filter((a) => a.state !== "ready");
+  // Searching or selecting an unavailable agent must reveal the collapsed group.
+  const othersOpen = showOthers || query.length > 0;
+
+  const renderAgent = (a: AgentInfo) => (
+    <button
+      key={a.id}
+      className={`ctx-item ${a.id === agentId ? "on" : ""} ${a.state !== "ready" ? "off" : ""}`}
+      onClick={() => setAgentId(a.id)}
+      aria-pressed={a.id === agentId}
+    >
+      <span className="ctx-dot" aria-hidden="true" />
+      <span className="ctx-meta">
+        <span className="ctx-name">{a.id}</span>
+        <span className="ctx-sub">
+          {SOURCE_LABEL[a.source ?? ""] ?? a.source ?? "—"} ·{" "}
+          {STATE_LABEL[a.state] ?? a.state}
+        </span>
+      </span>
+      <span className="ctx-tag">{STATE_LABEL[a.state] ?? a.state}</span>
+    </button>
+  );
+
   return (
-    <div className="page api-page">
-      {error && (
-        <div className="alert danger" role="alert">
-          <Info size={16} weight="fill" aria-hidden="true" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <header className="page-header">
-        <div>
-          <span className="eyebrow">API CONSOLE</span>
-          <h1>统一 Agent API</h1>
-          <p>
-            同一批本地 Agent，暴露两种标准协议：<code className="mono">OpenAI 兼容</code> 给
-            SDK 与脚本，<code className="mono">A2A</code> 给其它 Agent 发现与委托。
-            切换上方协议查看各自的调用方式。
-          </p>
-        </div>
-        <div className="header-stats">
-          <div className="stat-chip">
-            <Cube size={15} aria-hidden="true" />
-            <span className="mono">{activeAgents}</span> 可用 Agent
+    <>
+      <aside className="ctx" aria-label="Agent 列表" style={{ width: sizes.ctx }}>
+        <div className="ctx-head">
+          <div className="ctx-title">
+            <h2>Agents</h2>
+            <span className="count">
+              {query ? `${visibleAgents.length}/${agents.length}` : `${readyCount} / ${agents.length}`}
+            </span>
           </div>
-          <div className="stat-chip">
-            <ClockCounterClockwise size={15} aria-hidden="true" />
-            <span className="mono">{runningSessions}</span> 活动会话
-          </div>
-          <div className="stat-chip">
-            <Lock size={15} aria-hidden="true" />
-            loopback only
-          </div>
-        </div>
-      </header>
-
-      <div className="api-layout">
-        {/* ------- 左：请求构建器 ------- */}
-        <section className="api-left">
-          <div className="panel builder-panel">
-            <div className="builder-head">
-              <h2>
-                <Wrench size={16} aria-hidden="true" />
-                请求构建器
-              </h2>
-              <span className="mono muted small">
-                {sessionId ? `session ${sessionId.slice(0, 12)}…` : "未建会话"}
-              </span>
-            </div>
-
-            <div className="protocol-switch" role="tablist" aria-label="选择协议">
+          <div className="ctx-search">
+            <MagnifyingGlass size={13} aria-hidden="true" />
+            <input
+              value={agentQuery}
+              onChange={(e) => setAgentQuery(e.target.value)}
+              placeholder="搜索 agent…"
+              aria-label="搜索 agent"
+              spellCheck={false}
+            />
+            {agentQuery && (
               <button
-                role="tab"
-                aria-selected={protocol === "openai"}
-                onClick={() => setProtocol("openai")}
+                className="ctx-search-clear"
+                onClick={() => setAgentQuery("")}
+                aria-label="清空搜索"
+                title="清空搜索"
               >
-                OpenAI 兼容
+                ×
               </button>
-              <button
-                role="tab"
-                aria-selected={protocol === "a2a"}
-                onClick={() => setProtocol("a2a")}
-              >
-                A2A
-              </button>
-            </div>
+            )}
+          </div>
+        </div>
+        <div className="ctx-body">
+          {installedAgents.length > 0 && (
+            <>
+              <p className="ctx-group">
+                已安装 <span>{installedAgents.length}</span>
+              </p>
+              {installedAgents.map(renderAgent)}
+            </>
+          )}
 
-            <p className="protocol-summary muted small">
-              {protocol === "openai" ? (
-                <>
-                  <code className="mono">POST /v1/chat/completions</code> — 给 OpenAI SDK / LangChain
-                  用。标准字段保持原义，扩展字段 agentId / sessionId / agentWorkspace。
-                </>
-              ) : (
-                <>
-                  <code className="mono">POST /agents/&#123;id&#125;/a2a</code> — 给其它 Agent
-                  用。任务状态机 + Agent Card 发现；审批走
-                  <code className="mono"> INPUT_REQUIRED</code> + extensions 约定。
-                </>
-              )}
-            </p>
+          {otherAgents.length > 0 && (
+            <>
+              <button
+                className="ctx-group-toggle"
+                onClick={() => setShowOthers((v) => !v)}
+                aria-expanded={othersOpen}
+                aria-controls="ctx-others"
+                disabled={query.length > 0}
+                title={query.length > 0 ? "搜索时自动展开" : undefined}
+              >
+                <span className="ctx-group-label">
+                  未安装 <span>{otherAgents.length}</span>
+                </span>
+                <CaretDown
+                  size={12}
+                  weight="bold"
+                  aria-hidden="true"
+                  className={othersOpen ? "caret open" : "caret"}
+                />
+              </button>
+              <div id="ctx-others" hidden={!othersOpen}>
+                {otherAgents.map(renderAgent)}
+              </div>
+            </>
+          )}
+
+          {agents.length === 0 && <p className="muted small">扫描中…</p>}
+          {agents.length > 0 && visibleAgents.length === 0 && (
+            <p className="ctx-empty">没有匹配「{agentQuery}」的 Agent</p>
+          )}
+        </div>
+        <div className="ctx-foot">
+          <span className="k">session</span>
+          <span className="v">{sessionId ? sessionId.slice(0, 12) : "—"}</span>
+        </div>
+      </aside>
+
+      <Splitter
+        orientation="vertical"
+        value={sizes.ctx}
+        min={LIMITS.ctx.min}
+        max={LIMITS.ctx.max}
+        onChange={(next) => setPane("ctx", next)}
+        onReset={() => setPane("ctx", defaultSizes().ctx)}
+        label="调整 Agent 列表宽度"
+      />
+
+      <div
+        className="work"
+        style={{
+          gridTemplateRows: `40px minmax(0, ${sizes.request}fr) 7px minmax(0, ${
+            1 - sizes.request
+          }fr)`,
+        }}
+      >
+        <div className="wtabs" role="tablist" aria-label="选择协议">
+          <button
+            role="tab"
+            aria-selected={protocol === "openai"}
+            className={`wtab ${protocol === "openai" ? "on" : ""}`}
+            onClick={() => setProtocol("openai")}
+          >
+            OpenAI 兼容
+          </button>
+          <button
+            role="tab"
+            aria-selected={protocol === "a2a"}
+            className={`wtab ${protocol === "a2a" ? "on" : ""}`}
+            onClick={() => setProtocol("a2a")}
+          >
+            A2A
+          </button>
+          <span className="spacer">
+            <span className="wpill">{protocol}</span>
+            <span className="mono" title={workspace}>{workspace}</span>
+            <button
+              className="btn primary sm"
+              onClick={() => void runFlow()}
+              disabled={running || !agentId}
+            >
+              <PaperPlaneTilt size={14} weight="fill" aria-hidden="true" />
+              {running ? "执行中…" : "执行"}
+            </button>
+          </span>
+        </div>
+
+        <div
+          className="req"
+          style={{ gridTemplateColumns: `${sizes.form}px 7px minmax(0, 1fr)` }}
+        >
+          <div className="req-form">
+            {error && (
+              <div className="alert danger" role="alert">
+                <Info size={16} weight="fill" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
 
             <div className="step-rail" role="tablist" aria-label="API 调用步骤">
               {steps.map((s) => (
@@ -590,263 +837,242 @@ data: [DONE]`,
               ))}
             </div>
 
-            <div className="builder-body">
-              <div className="endpoint-line">
-                <span className={`method ${METHOD_COLOR[step.method]}`}>{step.method}</span>
-                <code className="mono">{step.path}</code>
-                <button
-                  className="icon-btn"
-                  aria-label="复制请求路径"
-                  title="复制请求路径"
-                  onClick={() => void copy(urlOf(step), `url-${step.id}`)}
-                >
-                  {copied === `url-${step.id}` ? (
-                    <Check size={15} aria-hidden="true" />
-                  ) : (
-                    <Copy size={15} aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-
-              {(step.id === "message" || step.id === "a2a") && (
-                <div className="builder-fields">
-                  <label className="field">
-                    <span className="field-label">{protocol === "openai" ? "agentId" : "agent（路径参数）"}</span>
-                    <select
-                      value={agentId}
-                      onChange={(e) => setAgentId(e.target.value)}
-                      aria-label="选择 Agent"
-                    >
-                      {agents.map((a) => (
-                        <option key={a.id} value={a.id} disabled={a.state !== "ready"}>
-                          {a.name} · {a.state}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span className="field-label">
-                      {protocol === "openai" ? "agentWorkspace" : "metadata.workspace"}
-                    </span>
-                    <input
-                      value={workspace}
-                      onChange={(e) => setWorkspace(e.target.value)}
-                      spellCheck={false}
-                      aria-label="工作区路径"
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="field-label">input</span>
-                    <textarea
-                      value={input}
-                      rows={2}
-                      onChange={(e) => setInput(e.target.value)}
-                      aria-label="消息内容"
-                    />
-                  </label>
-                </div>
-              )}
-              {step.id === "approval" && (
-                <div className="builder-fields">
-                  <label className="field">
-                    <span className="field-label">decision</span>
-                    <input
-                      className="mono"
-                      value={decision}
-                      onChange={(e) => setDecision(e.target.value)}
-                      aria-label="审批选项"
-                    />
-                  </label>
-                  <small className="field-hint">
-                    可用值由 permission_request 事件给出，例如 allow_once / reject_once。
-                  </small>
-                </div>
-              )}
-
-              <p className="muted small builder-note">{step.note}</p>
-
-              <div className="code-block full">
-                <code>
-                  <pre>{step.body || "（无请求体）"}</pre>
-                </code>
-              </div>
-
-              <details className="resp-details">
-                <summary>
-                  <Code size={14} aria-hidden="true" />
-                  响应示例
-                </summary>
-                <pre className="resp-pre">{step.response}</pre>
-              </details>
-
-              <div className="snippet-tabs">
-                <button
-                  className="tab"
-                  onClick={() => void copy(urlOf(step), `copy-url-${step.id}`)}
-                >
-                  {copied === `copy-url-${step.id}` ? (
-                    <Check size={14} aria-hidden="true" />
-                  ) : (
-                    <Copy size={14} aria-hidden="true" />
-                  )}
-                  复制 URL
-                </button>
-                {(
-                  [
-                    ["curl-sh", "curl (bash)", curlShOf],
-                    ["curl-ps", "curl (PowerShell)", curlPsOf],
-                  ] as const
-                ).map(([lang, label, fn]) => (
-                  <button
-                    key={lang}
-                    className="tab"
-                    onClick={() => void copy(fn(step), `copy-${lang}-${step.id}`)}
+            {(step.id === "message" || step.id === "a2a") && (
+              <div className="builder-fields">
+                <label className="field">
+                  <span className="field-label">{protocol === "openai" ? "agentId" : "agent（路径参数）"}</span>
+                  <select
+                    value={agentId}
+                    onChange={(e) => setAgentId(e.target.value)}
+                    aria-label="选择 Agent"
                   >
-                    {copied === `copy-${lang}-${step.id}` ? (
-                      <Check size={14} aria-hidden="true" />
-                    ) : (
-                      <Copy size={14} aria-hidden="true" />
-                    )}
-                    {label}
-                  </button>
-                ))}
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id} disabled={a.state !== "ready"}>
+                        {a.name} · {a.state}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="field-label">
+                    {protocol === "openai" ? "agentWorkspace" : "metadata.workspace"}
+                  </span>
+                  <input
+                    value={workspace}
+                    onChange={(e) => setWorkspace(e.target.value)}
+                    spellCheck={false}
+                    aria-label="工作区路径"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">input</span>
+                  <textarea
+                    value={input}
+                    rows={3}
+                    onChange={(e) => setInput(e.target.value)}
+                    aria-label="消息内容"
+                  />
+                </label>
               </div>
-            </div>
-          </div>
+            )}
 
-          <div className="panel run-panel">
-            <div className="builder-head">
-              <h2>
-                <Play size={16} weight="fill" aria-hidden="true" />
-                实际执行
-              </h2>
-              <span className="mono muted small">
-                {running ? "运行中…" : sessionId ? "会话已打开" : "空闲"}
-              </span>
-            </div>
+            {step.id === "approval" && (
+              <div className="builder-fields">
+                <label className="field">
+                  <span className="field-label">decision</span>
+                  <input
+                    className="mono"
+                    value={decision}
+                    onChange={(e) => setDecision(e.target.value)}
+                    aria-label="审批选项"
+                  />
+                </label>
+                <small className="field-hint">
+                  可用值由 permission_request 事件给出，例如 allow_once / reject_once。
+                </small>
+              </div>
+            )}
 
-            <div className="run-actions">
-              <button
-                className="btn primary"
-                onClick={() => void runFlow()}
-                disabled={running || !agentId}
-              >
-                <PaperPlaneTilt size={16} weight="fill" aria-hidden="true" />
-                {running ? "执行中…" : "执行完整流程"}
-              </button>
-              {sessionId && (
+            <p className="muted small builder-note">{step.note}</p>
+
+            {sessionId && (
+              <div className="run-actions">
                 <button className="btn danger" onClick={() => void cleanup()}>
                   <Trash size={16} aria-hidden="true" />
                   关闭会话
                 </button>
-              )}
-            </div>
-
-            {log.length > 0 && (
-              <div className="run-log mono" aria-live="polite">
-                {log.map((line, i) => (
-                  <div key={i}>{line}</div>
-                ))}
               </div>
             )}
-            {log.length === 0 && (
-              <p className="muted small">
-                {protocol === "openai"
-                  ? "用上面的参数向真实网关发起一次完整调用：建会话 → 发消息（含审批）→ 收结果。不会关闭会话，可在会话页继续。"
-                  : "用上面的参数向真实网关发起一次 A2A 任务：message/send → INPUT_REQUIRED 时提交审批 → tasks/get 轮询到终态。不会关闭会话。"}
-              </p>
-            )}
-          </div>
-        </section>
 
-        {/* ------- 右：Agent 作为 API 资源 ------- */}
-        <section className="api-right">
-          <div className="panel agents-api-panel">
-            <div className="builder-head">
-              <h2>
-                <Robot size={16} aria-hidden="true" />
-                Agent 资源
-              </h2>
-              <span className="mono muted small">GET /v1/agents</span>
-            </div>
-            <div className="agents-api-list">
-              {agents.map((a) => (
+            <div className="snippet-tabs">
+              <button
+                className="tab"
+                onClick={() => void copy(urlOf(step), `copy-url-${step.id}`)}
+              >
+                {copied === `copy-url-${step.id}` ? (
+                  <Check size={14} aria-hidden="true" />
+                ) : (
+                  <Copy size={14} aria-hidden="true" />
+                )}
+                复制 URL
+              </button>
+              {(
+                [
+                  ["curl-sh", "curl (bash)", curlShOf],
+                  ["curl-ps", "curl (PowerShell)", curlPsOf],
+                ] as const
+              ).map(([lang, label, fn]) => (
                 <button
-                  key={a.id}
-                  className={`agent-api-row ${a.id === agentId ? "active" : ""}`}
-                  onClick={() => setAgentId(a.id)}
+                  key={lang}
+                  className="tab"
+                  onClick={() => void copy(fn(step), `copy-${lang}-${step.id}`)}
                 >
-                  <div className="agent-api-head">
-                    <span className="mono">{a.id}</span>
-                    <AgentStatusBadge state={a.state} />
-                  </div>
-                  <div className="agent-api-path mono truncate" title={a.path}>
-                    {a.path ?? "—"}
-                  </div>
+                  {copied === `copy-${lang}-${step.id}` ? (
+                    <Check size={14} aria-hidden="true" />
+                  ) : (
+                    <Copy size={14} aria-hidden="true" />
+                  )}
+                  {label}
                 </button>
               ))}
-              {agents.length === 0 && <p className="muted small">扫描中…</p>}
             </div>
-            <div className="agent-api-note">
-              <Keyhole size={14} aria-hidden="true" />
-              <span className="small muted">
-                每个 Agent 的调用方式完全一致；差异只在能力（resume / fork 等），见 Agents 页。
-              </span>
-            </div>
+
+            <details className="resp-details">
+              <summary>
+                <Code size={14} aria-hidden="true" />
+                响应示例
+              </summary>
+              <pre className="resp-pre">{step.response}</pre>
+            </details>
           </div>
 
-          <div className="panel protocol-panel">
-            <div className="builder-head">
-              <h2>
-                <ArrowsInCardinal size={16} aria-hidden="true" />
-                协议要点
-              </h2>
+          <Splitter
+            orientation="vertical"
+            value={sizes.form}
+            min={LIMITS.form.min}
+            max={LIMITS.form.max}
+            onChange={(next) => setPane("form", next)}
+            onReset={() => setPane("form", defaultSizes().form)}
+            label="调整表单宽度"
+          />
+
+          <div className="req-body">
+            <div
+              className="req-pane"
+              style={{ flex: `0 0 ${Math.round(sizes.body * 100)}%` }}
+            >
+              <div className="minihead">
+                <span className={`method ${METHOD_COLOR[step.method]}`}>{step.method}</span>
+                <code>{step.path}</code>
+                <span className="grow" />
+                <span>{step.label}</span>
+              </div>
+              <div className="editor">
+                <div className="gutter" aria-hidden="true">{gutter}</div>
+                <pre>{step.body || "（无请求体）"}</pre>
+              </div>
+              <div className="curlbar" title={curlShOf(step)}>
+                <b>curl</b>
+                <span>{curlShOf(step)}</span>
+              </div>
             </div>
-            <ul className="protocol-list">
-              {protocol === "openai" ? (
-                <>
-                  <li>
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    审批是阻塞请求 —— 走带外端点或 <code className="mono">agentApproval</code> 策略
-                  </li>
-                  <li>
-                    <Warning size={14} aria-hidden="true" />
-                    工具轨迹被丢弃 —— 绝不映射为 <code className="mono">tool_calls</code>
-                  </li>
-                  <li>
-                    <FloppyDisk size={14} aria-hidden="true" />
-                    历史不匹配即新建 —— <code className="mono">X-Agent-Context-Mode: degraded</code>
-                  </li>
-                  <li>
-                    <TerminalWindow size={14} aria-hidden="true" />
-                    <code className="mono">temperature</code> 等 no-op 参数一律接受
-                  </li>
-                </>
+
+            <Splitter
+              orientation="horizontal"
+              value={sizes.body}
+              min={LIMITS.body.min}
+              max={LIMITS.body.max}
+              onChange={(next) => setPane("body", next)}
+              onReset={() => setPane("body", defaultSizes().body)}
+              label="调整请求与响应的比例"
+              className="split-nested"
+            />
+
+            <div className="resp-pane">
+              <div className="respmeta">
+                {lastResponse && lastResponse.protocol === protocol ? (
+                  <>
+                    <span className="ok">{lastResponse.status} OK</span>
+                    <span>
+                      {lastResponse.protocol === "openai" ? "chat.completion" : "a2a task"}
+                    </span>
+                    <span>{lastResponse.durationMs} ms</span>
+                    <span className="respmeta-right">
+                      {lastResponse.frames.length > 0
+                        ? `${lastResponse.frames.length} 个流式帧 → 已聚合`
+                        : "JSON-RPC 结果"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>响应</span>
+                    <span className="respmeta-right">尚未发起请求</span>
+                  </>
+                )}
+              </div>
+              {lastResponse && lastResponse.protocol === protocol ? (
+                <div className="editor">
+                  <div className="gutter" aria-hidden="true">{respGutter}</div>
+                  <pre>{respBody}</pre>
+                </div>
               ) : (
-                <>
-                  <li>
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    审批 = <code className="mono">INPUT_REQUIRED</code> + extensions 声明的
-                    DataPart 约定
-                  </li>
-                  <li>
-                    <Warning size={14} aria-hidden="true" />
-                    断线用 <code className="mono">tasks/resubscribe</code> 续订
-                  </li>
-                  <li>
-                    <FloppyDisk size={14} aria-hidden="true" />
-                    任务持久化 —— 重启后 <code className="mono">tasks/get</code> 仍可用
-                  </li>
-                  <li>
-                    <TerminalWindow size={14} aria-hidden="true" />
-                    <code className="mono">A2A-Extensions</code> 头协商，未知扩展会被拒绝
-                  </li>
-                </>
+                <div className="resphint">
+                  <p>点击右上角「执行」发起一次调用</p>
+                  <p className="muted">
+                    调用完成后，这里会显示接口实际返回的完整内容
+                    {protocol === "openai" ? "（流式帧已聚合为 chat.completion）" : "（A2A 任务对象）"}。
+                  </p>
+                </div>
               )}
-            </ul>
+            </div>
           </div>
-        </section>
+        </div>
+
+        <Splitter
+          orientation="horizontal"
+          value={sizes.request}
+          min={LIMITS.request.min}
+          max={LIMITS.request.max}
+          onChange={(next) => setPane("request", next)}
+          onReset={() => setPane("request", defaultSizes().request)}
+          label="调整请求与控制台高度"
+        />
+
+        <div className="console">
+          <div className="console-head">
+            <span className="status">
+              <i aria-hidden="true" />
+              {running ? "RUNNING" : sessionId ? "SESSION" : "IDLE"}
+            </span>
+            {sessionId && (
+              <button
+                className="console-copy-id"
+                onClick={() => void copySessionId(sessionId)}
+                title="点击复制 sessionId"
+                aria-label={`复制 sessionId ${sessionId}`}
+              >
+                {copiedSessionId ? (
+                  <>
+                    <Check size={11} weight="bold" aria-hidden="true" /> 已复制
+                  </>
+                ) : (
+                  <>
+                    <Copy size={11} aria-hidden="true" /> {sessionId}
+                  </>
+                )}
+              </button>
+            )}
+            <span className="right">{running ? "执行中…" : `${log.length} 行输出`}</span>
+          </div>
+          <pre className="console-body" aria-live="polite">
+            {log.length > 0
+              ? log.join("\n")
+              : protocol === "openai"
+                ? "// 用左侧参数发起一次完整调用：建会话 → 发消息（含审批）→ 收结果。\n// 不会关闭会话，可在历史页继续。"
+                : "// A2A：message/send → INPUT_REQUIRED 时提交审批 → tasks/get 轮询到终态。\n// 不会关闭会话。"}
+          </pre>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

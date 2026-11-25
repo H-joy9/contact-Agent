@@ -42,7 +42,9 @@ async function handlePrompt(message) {
   const active = activePrompts.get(sessionId);
   if (active) active.requestId = message.id;
 
-  sendChunk("agent_message_chunk", `收到: ${text}`);
+  // Two chunks, like a real streaming agent: exercises delta accumulation.
+  sendChunk("agent_message_chunk", "收到: ");
+  sendChunk("agent_message_chunk", text);
   sendChunk("agent_thought_chunk", "分析请求中…");
   sendUpdate({
     sessionUpdate: "tool_call",

@@ -6,15 +6,24 @@ import type { AgentEntry, DiscoveredAgent } from "./types.js";
 
 const runtimeErrors = new Map<string, NonNullable<DiscoveredAgent["lastError"]>>();
 
+/** Successful probe verdicts (ACP handshake). Beats the pessimistic npx `unknown`. */
+const probedOk = new Set<string>();
+
 export function setAgentError(
   id: string,
   error: { code: string; message: string; details?: Record<string, unknown> },
 ): void {
   runtimeErrors.set(id, { ...error, at: nowIso() });
+  probedOk.delete(id);
 }
 
 export function clearAgentError(id: string): void {
   runtimeErrors.delete(id);
+}
+
+/** Record that a live ACP handshake with this agent succeeded. */
+export function markProbedOk(id: string): void {
+  probedOk.add(id);
 }
 
 export const KNOWN_CANDIDATES = [
@@ -72,7 +81,12 @@ export function discover(
         break;
       }
       case "binary": {
-        const p = resolveBinary(entry.id, entry.launch.bin ?? entry.id, dataRoot);
+        // Preferred home is the gateway data dir; fall back to PATH because
+        // npm-installed CLIs (e.g. kimi.exe via @moonshot-ai/kimi-code) land there.
+        const p =
+          resolveBinary(entry.id, entry.launch.bin ?? entry.id, dataRoot) ??
+          findExecutable(entry.launch.bin ?? "") ??
+          findExecutable(entry.detect[0] ?? "");
         discovered = p !== null;
         resolvedPath = p ?? undefined;
         break;
@@ -85,7 +99,16 @@ export function discover(
       }
     }
 
-    const state = discovered ? "ready" : "not_installed";
+    // `npx` only proves that npx exists — the package may need a network install
+    // on first run, so it is not "ready" until a probe confirms it. A recorded
+    // successful handshake (e.g. right after install) upgrades it to ready.
+    const state = discovered
+      ? entry.launch.kind === "npx"
+        ? probedOk.has(entry.id)
+          ? "ready"
+          : "unknown"
+        : "ready"
+      : "not_installed";
     results.push({
       id: entry.id,
       name: entry.name,

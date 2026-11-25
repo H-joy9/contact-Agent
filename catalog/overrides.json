@@ -2,6 +2,7 @@
   "agents": [
     {
       "id": "claude-acp",
+      "status": "tested",
       "launch": {
         "kind": "path",
         "bin": "node",
@@ -11,7 +12,44 @@
         "env": {
           "CLAUDE_CODE_EXECUTABLE": "C:/Users/Hero1/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
         }
-      }
+      },
+      "install": { "kind": "npm", "package": "@agentclientprotocol/claude-agent-acp" }
+    },
+    {
+      "id": "qoder",
+      "status": "tested",
+      "detect": [
+        "qodercli"
+      ],
+      "launch": {
+        "kind": "path",
+        "bin": "qodercli",
+        "args": [
+          "--acp"
+        ]
+      },
+      "source": "native",
+      "install": { "kind": "npm", "package": "@qoder-ai/qodercli" }
+    },
+    {
+      "id": "cursor",
+      "install": { "kind": "npm", "package": "cursor-agent" }
+    },
+    {
+      "id": "opencode",
+      "install": { "kind": "npm", "package": "opencode-ai" }
+    },
+    {
+      "id": "junie",
+      "install": { "kind": "npm", "package": "@jetbrains/junie" }
+    },
+    {
+      "id": "amp-acp",
+      "install": { "kind": "npm", "package": "@sourcegraph/amp" }
+    },
+    {
+      "id": "kimi",
+      "install": { "kind": "npm", "package": "@moonshot-ai/kimi-code" }
     }
   ]
 }
