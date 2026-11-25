@@ -234,8 +234,38 @@ describe("OpenAI-compatible surface", () => {
     }
   });
 
-  it("starts a fresh session when the history diverges", async () => {
+  it("treats a single-message turn on an existing session as continue, not diverge", async () => {
+    // A single user message carries no caller history, so there is nothing to
+    // diverge: the turn appends to the live conversation instead of forking.
     const sessionId = "oai-diverge-0001";
+    try {
+      await chat({
+        agentId: "mock",
+        sessionId,
+        agentWorkspace: workspace,
+        messages: [{ role: "user", content: "alpha" }],
+        agentApproval: "allow_once",
+      });
+
+      const followUp = await chat({
+        sessionId,
+        messages: [{ role: "user", content: "totally different" }],
+        agentApproval: "allow_once",
+      });
+
+      assert.equal(followUp.status, 200);
+      assert.equal(followUp.headers.get("x-agent-session-id"), sessionId);
+      assert.equal(followUp.headers.get("x-agent-session-path"), "attached");
+      assert.equal(followUp.headers.get("x-agent-context-mode"), "full");
+    } finally {
+      await closeSession(sessionId);
+    }
+  });
+
+  it("starts a fresh session when the caller's real history diverges", async () => {
+    // With ≥2 messages the prefixHash guard applies: the caller supplied a
+    // transcript that is not the one this session consumed → fork, never mix.
+    const sessionId = "oai-diverge-0002";
     try {
       await chat({
         agentId: "mock",
@@ -247,7 +277,11 @@ describe("OpenAI-compatible surface", () => {
 
       const diverged = await chat({
         sessionId,
-        messages: [{ role: "user", content: "totally different" }],
+        messages: [
+          { role: "user", content: "old question" },
+          { role: "assistant", content: "old answer" },
+          { role: "user", content: "totally different" },
+        ],
         agentApproval: "allow_once",
       });
 

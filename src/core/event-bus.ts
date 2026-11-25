@@ -22,6 +22,14 @@ export class EventBus {
     this.maxBytes = opts.maxBytes ?? 8 * 1024 * 1024;
   }
 
+  /**
+   * Restart-time recovery: lift a session's counter so new events continue
+   * after the seqs already persisted in its transcript, never reuse them.
+   */
+  restoreSeq(sessionId: string, seq: number): void {
+    if (seq > (this.seqs.get(sessionId) ?? 0)) this.seqs.set(sessionId, seq);
+  }
+
   emit(
     sessionId: string,
     input: { type: EventType; data?: Record<string, unknown>; turnId?: string },

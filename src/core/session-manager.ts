@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Config } from "../config.js";
 import type { AgentEntry } from "../agents/types.js";
 import { resolveLaunch } from "../agents/launcher.js";
-import { clearAgentError, setAgentError } from "../agents/discovery.js";
+import { clearAgentError, markProbedOk, setAgentError } from "../agents/discovery.js";
 import { recordPid, unrecordPid } from "../agents/pids.js";
 import type { Logger } from "../logger.js";
 import type { ModelRegistry } from "../compat/models.js";
@@ -178,6 +178,9 @@ export class SessionManager {
       meta.lastActivity = nowIso();
       this.deps.store.create(meta);
       clearAgentError(entry.id);
+      // A live handshake (spawn + session/new or session/load) is the strongest
+      // proof the agent works — beats the pessimistic npx "unknown" verdict.
+      markProbedOk(entry.id);
       this.deps.models.record(entry.id, host.currentConfigOptions);
       return { host, unsub, configOptions: host.currentConfigOptions };
     } catch (err) {

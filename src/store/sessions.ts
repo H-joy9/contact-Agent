@@ -72,6 +72,45 @@ export class SessionStore {
     return new TranscriptStore(this.dir(id)).read(afterSeq, limit);
   }
 
+  /**
+   * Highest persisted seq for a session (0 when unknown/empty).
+   *
+   * Reads only the tail of the transcript — enough to restore the EventBus
+   * counter after a gateway restart, so new events never reuse a seq that is
+   * already in the JSONL.
+   */
+  lastSeq(id: string): number {
+    const file = path.join(this.dir(id), "transcript.jsonl");
+    if (!existsSync(file)) return 0;
+    try {
+      const lines = readFileSync(file, "utf8").split(/\r?\n/).filter((l) => l.trim());
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        try {
+          const event = JSON.parse(lines[index] as string) as GatewayEvent;
+          if (typeof event.seq === "number") return event.seq;
+        } catch {
+          /* skip a malformed tail line and keep scanning backwards */
+        }
+      }
+    } catch {
+      /* unreadable transcript starts the counter at 0 */
+    }
+    return 0;
+  }
+
+  /** Restart-time recovery: re-seed the EventBus counters from transcripts. */
+  restoreSeqs(into: { restoreSeq: (sessionId: string, seq: number) => void }): number {
+    let restored = 0;
+    for (const id of this.metas.keys()) {
+      const seq = this.lastSeq(id);
+      if (seq > 0) {
+        into.restoreSeq(id, seq);
+        restored++;
+      }
+    }
+    return restored;
+  }
+
   delete(id: string): void {
     this.metas.delete(id);
     rmSync(this.dir(id), { recursive: true, force: true });

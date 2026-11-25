@@ -208,7 +208,12 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
       let effectiveWorkspace = workspace;
 
       if (existing) {
-        if (existing.prefixHash && existing.prefixHash !== prefix) {
+        // A single user message against an existing session is a plain
+        // "continue" — append the turn to the live conversation. The prefixHash
+        // guard only applies when the caller supplies real history (≥2
+        // messages), where mixing a foreign transcript would corrupt context.
+        const continueIntent = messages.length === 1;
+        if (existing.prefixHash && !continueIntent && existing.prefixHash !== prefix) {
           // The caller's history is not the one this session consumed. Never mix.
           sessionId = `oai-${randomUUID().replace(/-/g, "").slice(0, 20)}`;
           contextMode = "degraded";

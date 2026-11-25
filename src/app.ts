@@ -3,7 +3,7 @@ import type { Config } from "./config.js";
 import type { Logger } from "./logger.js";
 import { loadCatalog } from "./agents/catalog.js";
 import { cleanupStale } from "./agents/pids.js";
-import { discover } from "./agents/discovery.js";
+import { discover, initAgentState } from "./agents/discovery.js";
 import type { AgentEntry, DiscoveredAgent } from "./agents/types.js";
 import { A2AExecutor } from "./a2a/executor.js";
 import { A2ATaskStore } from "./a2a/task-store.js";
@@ -37,6 +37,8 @@ export function createContext(config: Config, log: Logger): AppContext {
       : {},
   );
 
+  initAgentState(config.dataDir);
+
   try {
     const killed = cleanupStale(config.dataDir);
     if (killed.length > 0) {
@@ -58,6 +60,14 @@ export function createContext(config: Config, log: Logger): AppContext {
       }
     },
   });
+  // Restart recovery: continue each session's seq counter from its persisted
+  // transcript tail so new events never reuse seqs already in the JSONL.
+  try {
+    const restored = store.restoreSeqs(bus);
+    if (restored > 0) log.info({ sessions: restored }, "restored event seqs from transcripts");
+  } catch (err) {
+    log.warn({ err }, "seq restoration failed; counters start at 0");
+  }
 
   const approval = new ApprovalBroker({
     timeoutMs: config.approvalTimeoutMs,

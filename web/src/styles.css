@@ -3625,6 +3625,34 @@ tr:hover .row-actions,
   transition: border-color 120ms ease, background 120ms ease;
 }
 
+/* Load-last-session pill, next to the session id pill. */
+.console-load-last {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid #263043;
+  border-radius: 999px;
+  background: transparent;
+  color: #9fb2cc;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.console-load-last:hover:not(:disabled) {
+  border-color: #3a4763;
+  color: #c9d3e0;
+  background: rgba(159, 178, 204, 0.08);
+}
+
+.console-load-last:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .console-copy-id:hover {
   border-color: #3a4763;
   background: rgba(163, 230, 53, 0.08);

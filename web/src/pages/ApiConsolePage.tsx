@@ -9,6 +9,7 @@ import {
   FloppyDisk,
   Info,
   Keyhole,
+  LinkBreak,
   Lock,
   MagnifyingGlass,
   PaperPlaneTilt,
@@ -21,9 +22,16 @@ import {
   Wrench,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
-import { api, getAgents, getSessions, interruptSession, resolveApproval } from "../api/client";
+import {
+  api,
+  getAgents,
+  getSessions,
+  getTranscript,
+  interruptSession,
+  resolveApproval,
+} from "../api/client";
 import { streamMessage } from "../api/sse";
-import type { AgentInfo, ApprovalOption, GatewayEvent } from "../types";
+import type { AgentInfo, ApprovalOption, GatewayEvent, SessionMeta } from "../types";
 import { AgentStatusBadge } from "../components/AgentStatusBadge";
 import { Splitter } from "../components/Splitter";
 import { LIMITS, defaultSizes, loadSizes, saveSizes, type PaneSizes } from "../lib/layout";
@@ -44,7 +52,7 @@ const SOURCE_LABEL: Record<string, string> = {
 interface ApiResponseView {
   protocol: "openai" | "a2a";
   status: number;
-  durationMs: number;
+  durationMs: number | null;
   /** Aggregated JSON payload (chat.completion object or A2A task). */
   payload: unknown;
   /** Raw wire frames, for copy/paste debugging. */
@@ -149,6 +157,8 @@ export function ApiConsolePage() {
   const [lastResponse, setLastResponse] = useState<ApiResponseView | null>(null);
   const [agentQuery, setAgentQuery] = useState("");
   const [showOthers, setShowOthers] = useState(false);
+  const [lastSession, setLastSession] = useState<SessionMeta | null>(null);
+  const [loadingSession, setLoadingSession] = useState(false);
 
   useEffect(() => {
     saveSizes(sizes);
@@ -162,6 +172,116 @@ export function ApiConsolePage() {
 
   const setPane = <K extends keyof PaneSizes>(key: K, value: PaneSizes[K]): void => {
     setSizes((prev) => ({ ...prev, [key]: value }));
+  };
+
+  // Most recent non-closed session of the currently selected agent — the
+  //「载入上次会话」target. Sessions are agent-scoped: cross-agent reuse is
+  // rejected by the gateway (409), and closed sessions cannot be continued.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const sessions = await getSessions();
+        if (cancelled) return;
+        setLastSession(
+          sessions.find((s) => s.agentId === agentId && s.state !== "closed") ?? null,
+        );
+      } catch {
+        if (!cancelled) setLastSession(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, runningSessions]);
+
+  // Load the last session for the current agent: adopt its id and rebuild the
+  // final turn's full response into the response pane (no request replay).
+  const loadLastSession = async () => {
+    if (!lastSession || loadingSession || running) return;
+    setLoadingSession(true);
+    setError(null);
+    try {
+      const events = await getTranscript(lastSession.id);
+      setSessionId(lastSession.id);
+      setApprovalId(null);
+
+      // The last turn begins at its turn_started marker.
+      const starts = events.map((e, i) => (e.type === "turn_started" ? i : -1)).filter((i) => i >= 0);
+      const turnStart = starts.length > 0 ? (starts[starts.length - 1] as number) : 0;
+      const turn = events.slice(turnStart);
+
+      // Rebuild the same aggregate the live stream would have produced.
+      let content = "";
+      let reasoning = "";
+      let stopReason: unknown = "stop";
+      let durationMs: number | null = null;
+      let usage: unknown;
+      const toolCalls: Record<string, unknown>[] = [];
+      for (const e of turn) {
+        const text = typeof e.data?.text === "string" ? e.data.text : "";
+        if (e.type === "message_delta") content += text;
+        else if (e.type === "thought_delta") reasoning += text;
+        else if (e.type === "tool_call") {
+          toolCalls.push({
+            id: e.data?.toolCallId ?? "",
+            title: e.data?.title ?? "",
+            kind: e.data?.toolKind ?? "",
+            status: e.data?.status ?? "",
+          });
+        } else if (e.type === "turn_finished") {
+          stopReason = e.data?.stopReason ?? stopReason;
+          durationMs = typeof e.data?.durationMs === "number" ? (e.data.durationMs as number) : null;
+        } else if (e.type === "usage") {
+          usage = {
+            input_tokens: e.data?.inputTokens ?? null,
+            output_tokens: e.data?.outputTokens ?? null,
+            total_tokens: e.data?.used ?? null,
+          };
+        }
+      }
+
+      // Console: compact replay of the tail, not the full request.
+      const tail = events.slice(-30);
+      setLog([
+        `↩ 已载入上次会话 ${lastSession.id}（agent=${lastSession.agentId}，事件 ${events.length} 条）`,
+        ...tail.map((e) => {
+          const text = typeof e.data?.text === "string" ? e.data.text : "";
+          const line = String(e.data?.title ?? text ?? "").replace(/\n/g, " ");
+          return `${e.type.padEnd(18)} ${line.slice(0, 72)}`;
+        }),
+        `↩ 载入完成。直接点「执行」即可在此会话上继续对话。`,
+      ]);
+
+      setLastResponse({
+        protocol: "openai",
+        status: 200,
+        durationMs,
+        payload: {
+          id: `replay-${lastSession.id}`,
+          object: "chat.completion",
+          model: lastSession.agentId,
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: content.trim(),
+                ...(reasoning.trim() ? { reasoning_content: reasoning.trim() } : {}),
+              },
+              finish_reason: stopReason === "end_turn" ? "stop" : stopReason,
+              ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+            },
+          ],
+          ...(usage ? { usage } : {}),
+        },
+        frames: [],
+      });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingSession(false);
+    }
   };
 
   useEffect(() => {
@@ -483,7 +603,9 @@ data: [DONE]`,
       });
     };
 
-    const callerSessionId = `api-console-${Date.now().toString(36)}`;
+    // Continue on the loaded session if one was adopted; otherwise start fresh.
+    const callerSessionId =
+      sessionIdRef.current ?? `api-console-${Date.now().toString(36)}`;
     try {
       if (protocol === "a2a") {
         const a2aCall = (payload: Record<string, unknown>): Promise<A2AResponse> =>
@@ -610,9 +732,23 @@ data: [DONE]`,
 
   // Keep a ref so the SSE callback can see the latest approval id.
   const approvalIdRef = useMemo(() => ({ current: null as string | null }), []);
+  // Mirror of the sessionId state for runFlow closures (SSE callbacks, polling).
+  const sessionIdRef = useMemo(() => ({ current: null as string | null }), []);
   useEffect(() => {
     approvalIdRef.current = approvalId;
   }, [approvalId]);
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  // Detach without deleting: drop the adopted session binding but keep the
+  // session itself alive (important when the session was loaded, not created).
+  const detach = () => {
+    setSessionId(null);
+    setApprovalId(null);
+    setLastResponse(null);
+    setLog((prev) => [...prev, "↪ 已解除会话绑定（会话保留）。下一次「执行」将新建会话。"]);
+  };
 
   const cleanup = async () => {
     if (!sessionId) return;
@@ -668,7 +804,15 @@ data: [DONE]`,
     <button
       key={a.id}
       className={`ctx-item ${a.id === agentId ? "on" : ""} ${a.state !== "ready" ? "off" : ""}`}
-      onClick={() => setAgentId(a.id)}
+      onClick={() => {
+        if (a.id !== agentId) {
+          // Sessions are agent-scoped: switching agents drops any adopted session.
+          setAgentId(a.id);
+          setSessionId(null);
+          setLastResponse(null);
+          setLog([]);
+        }
+      }}
       aria-pressed={a.id === agentId}
     >
       <span className="ctx-dot" aria-hidden="true" />
@@ -897,6 +1041,10 @@ data: [DONE]`,
 
             {sessionId && (
               <div className="run-actions">
+                <button className="btn secondary sm" onClick={() => void detach()}>
+                  <LinkBreak size={16} aria-hidden="true" />
+                  解除绑定
+                </button>
                 <button className="btn danger" onClick={() => void cleanup()}>
                   <Trash size={16} aria-hidden="true" />
                   关闭会话
@@ -996,7 +1144,11 @@ data: [DONE]`,
                     <span>
                       {lastResponse.protocol === "openai" ? "chat.completion" : "a2a task"}
                     </span>
-                    <span>{lastResponse.durationMs} ms</span>
+                    <span>
+                      {lastResponse.durationMs !== null
+                        ? `${lastResponse.durationMs} ms`
+                        : "复用会话"}
+                    </span>
                     <span className="respmeta-right">
                       {lastResponse.frames.length > 0
                         ? `${lastResponse.frames.length} 个流式帧 → 已聚合`
@@ -1062,6 +1214,20 @@ data: [DONE]`,
                 )}
               </button>
             )}
+            <button
+              className="console-load-last"
+              onClick={() => void loadLastSession()}
+              disabled={!lastSession || loadingSession || running}
+              title={
+                lastSession
+                  ? `载入 ${lastSession.id} 的最后一轮内容，之后点「执行」可续接对话`
+                  : `当前 Agent（${agentId || "—"}）还没有历史会话`
+              }
+              aria-label="载入上次会话"
+            >
+              <ClockCounterClockwise size={11} className={loadingSession ? "spin" : ""} aria-hidden="true" />
+              {loadingSession ? "载入中…" : lastSession ? "载入上次会话" : "无历史会话"}
+            </button>
             <span className="right">{running ? "执行中…" : `${log.length} 行输出`}</span>
           </div>
           <pre className="console-body" aria-live="polite">
