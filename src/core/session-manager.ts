@@ -6,7 +6,7 @@ import { resolveLaunch } from "../agents/launcher.js";
 import { clearAgentError, markProbedOk, setAgentError } from "../agents/discovery.js";
 import { recordPid, unrecordPid } from "../agents/pids.js";
 import type { Logger } from "../logger.js";
-import type { ModelRegistry } from "../compat/models.js";
+import { currentModelOf, type ModelRegistry } from "../compat/models.js";
 import type { SessionStore } from "../store/sessions.js";
 import { newId } from "../util/id.js";
 import { nowIso } from "../util/time.js";
@@ -174,6 +174,10 @@ export class SessionManager {
       }
       const liveEntry = this.live.get(meta.id);
       if (liveEntry) liveEntry.configOptions = host.currentConfigOptions;
+      // Persist the model the session actually runs with; without this the
+      // archive could only list models an agent supports, never the one used.
+      const activeModel = currentModelOf(host.currentConfigOptions);
+      if (activeModel) meta.model = activeModel;
       meta.state = "ready";
       meta.lastActivity = nowIso();
       this.deps.store.create(meta);
@@ -363,6 +367,19 @@ export class SessionManager {
     await live.host.cancel();
   }
 
+  /**
+   * Stop a running session's agent process, keeping its archive record.
+   *
+   * `close()` alone is ambiguous (it deletes stored-but-idle records), so the
+   * UI's "close process" action needs an explicit live-only verb.
+   */
+  async closeLive(sessionId: string): Promise<void> {
+    if (!this.live.has(sessionId)) {
+      throw new GatewayError("INVALID_STATE", "session is not running", { sessionId });
+    }
+    await this.close(sessionId);
+  }
+
   async close(sessionId: string): Promise<void> {
     const live = this.live.get(sessionId);
     if (!live) {
@@ -431,6 +448,16 @@ export class SessionManager {
    * A live session is the freshest possible source of truth — and reading it
    * costs nothing, whereas probing spawns a second agent process.
    */
+  /** The session's current model: live config first, then the persisted value. */
+  modelOf(sessionId: string): string | undefined {
+    const live = this.live.get(sessionId);
+    if (live) {
+      const fromLive = currentModelOf(live.configOptions);
+      if (fromLive) return fromLive;
+    }
+    return this.deps.store.get(sessionId)?.model;
+  }
+
   liveConfigOptionsOf(agentId: string): Record<string, unknown>[] | null {
     for (const live of this.live.values()) {
       if (live.meta.agentId === agentId) return live.configOptions;
@@ -449,6 +476,8 @@ export class SessionManager {
 
     const updated = await live.host.setConfigOption(configId, value);
     live.configOptions = updated;
+    const activeModel = currentModelOf(updated);
+    if (activeModel) this.patchMeta(sessionId, { model: activeModel });
     this.deps.bus.emit(sessionId, {
       type: "config_changed",
       turnId: live.turnId,

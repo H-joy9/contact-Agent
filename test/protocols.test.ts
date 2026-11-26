@@ -384,6 +384,14 @@ describe("OpenAI-compatible surface", () => {
       );
       const model = cfg.body.configOptions.find((option) => option.id === "model");
       assert.equal(model?.currentValue, "mock-pro");
+
+      // The archive must be able to answer "which model did this run use?".
+      const meta = await call<{ model?: string }>(`/v1/sessions/${sessionId}`);
+      assert.equal(meta.body.model, "mock-pro");
+
+      const list = await call<{ sessions: { id: string; model?: string }[] }>("/v1/sessions");
+      const archived = list.body.sessions.find((session) => session.id === sessionId);
+      assert.equal(archived?.model, "mock-pro");
     } finally {
       await closeSession(sessionId);
     }
@@ -813,5 +821,39 @@ describe("Model discovery", () => {
     const { status, body } = await refresh("does-not-exist");
     assert.equal(status, 404);
     assert.equal((body as Record<string, any>).error.code, "AGENT_NOT_FOUND");
+  });
+});
+
+describe("Session control plane", () => {
+  it("stops a running agent process but keeps the archive record", async () => {
+    const sessionId = "ctl-close-0001";
+    const created = await chat({
+      agentId: "mock",
+      sessionId,
+      agentWorkspace: workspace,
+      messages: [{ role: "user", content: "keep the session open" }],
+      agentApproval: "allow_once",
+    });
+    assert.equal(created.status, 200);
+
+    const closed = await call(`/v1/sessions/${sessionId}/close`, { method: "POST" });
+    assert.equal(closed.status, 204);
+
+    const after = await call<{ state: string; live: boolean }>(`/v1/sessions/${sessionId}`);
+    assert.equal(after.body.state, "closed");
+    assert.equal(after.body.live, false);
+
+    // Closing an already-stopped session is a conflict, not a silent no-op.
+    const again = await call<Record<string, any>>(`/v1/sessions/${sessionId}/close`, {
+      method: "POST",
+    });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.error.code, "INVALID_STATE");
+
+    // The record survives until explicitly deleted.
+    const removed = await call(`/v1/sessions/${sessionId}`, { method: "DELETE" });
+    assert.equal(removed.status, 204);
+    const missing = await call(`/v1/sessions/${sessionId}`);
+    assert.equal(missing.status, 404);
   });
 });

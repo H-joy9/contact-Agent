@@ -3,7 +3,7 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:8787"
+BASE = os.environ.get("AGW_BASE", "http://127.0.0.1:8787")
 OUT = os.path.join("data", "e2e")
 os.makedirs(OUT, exist_ok=True)
 
@@ -110,6 +110,19 @@ with sync_playwright() as p:
     page.click("button[role='tab']:has-text('OpenAI 兼容')")
     page.wait_for_selector("text=发送消息", timeout=20000)
 
+    # Close-process action: the newest session is live, so its row exposes the
+    # power button. Closing must stop the agent but keep the archive record.
+    page.click("a[href='#/sessions']")
+    page.wait_for_selector(".sessions tbody tr", timeout=20000)
+    page.wait_for_selector("button[aria-label*='Agent 进程']", timeout=10000)
+    power = page.locator(".sessions tbody tr:first-child button[aria-label*='Agent 进程']")
+    assert power.is_enabled(), "close-process button should be enabled for a live session"
+    power.click()
+    page.wait_for_selector(".toast:has-text('已关闭')", timeout=15000)
+    page.screenshot(path=f"{OUT}/05b-close-process.png", full_page=True)
+    page.click("a[href='#/api']")
+    page.wait_for_selector(".wtabs", timeout=20000)
+
     # cleanup: remove the console-created session
     cleanup_active(page)
 
@@ -124,6 +137,16 @@ with sync_playwright() as p:
     page.wait_for_selector("text=历史会话", timeout=20000)
     page.wait_for_selector(".sessions tbody tr", timeout=20000)
     page.screenshot(path=f"{OUT}/05-sessions.png", full_page=True)
+
+    # Session detail must expose runtime facts: agent, model, messages.
+    page.click(".sessions tbody tr:first-child button[aria-label^='查看会话']")
+    page.wait_for_selector(".session-modal", timeout=20000)
+    page.wait_for_timeout(400)  # let the modal-in animation finish
+    page.wait_for_selector(".session-meta:has-text('mock-pro')", timeout=10000)
+    page.wait_for_selector(".bubble.user-bubble:has-text('hello from browser')", timeout=10000)
+    page.screenshot(path=f"{OUT}/06-session-detail.png", full_page=True)
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".session-modal", state="detached", timeout=5000)
 
     browser.close()
 

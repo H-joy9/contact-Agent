@@ -47,6 +47,8 @@ export interface SessionMeta {
   agentId: string;
   cwd: string;
   agentSessionId?: string;
+  /** Last model observed on this session (`configOptions.model.currentValue`). */
+  model?: string;
   title: string;
   createdAt: string;
   lastActivity: string;

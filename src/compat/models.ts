@@ -44,6 +44,24 @@ export function modelIdsOf(configOptions: unknown): string[] {
 }
 
 /**
+ * The model currently selected on a session (`configOptions.model.currentValue`).
+ *
+ * Used to persist "which model did this session actually run" — the gateway
+ * otherwise only knows the list of ids an agent offers, not the active one.
+ */
+export function currentModelOf(configOptions: unknown): string | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  for (const option of configOptions) {
+    if (!option || typeof option !== "object") continue;
+    const record = option as { id?: unknown; category?: unknown; currentValue?: unknown };
+    if (record.category !== "model" && record.id !== "model") continue;
+    const value = record.currentValue;
+    return typeof value === "string" && value.length > 0 ? value : undefined;
+  }
+  return undefined;
+}
+
+/**
  * Locates the select option a caller can set to pick a model.
  *
  * ACP agents advertise this as an entry with `category: "model"` (older

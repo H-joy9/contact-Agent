@@ -1,6 +1,6 @@
 import type { AppContext } from "../app.js";
 import { GatewayError } from "../core/errors.js";
-import { findModelOption } from "./models.js";
+import { currentModelOf, findModelOption } from "./models.js";
 import type { SessionPath } from "../core/session-manager.js";
 import type { GatewayEvent, SessionMeta } from "../core/types.js";
 
@@ -93,7 +93,12 @@ class EventQueue implements AsyncIterable<GatewayEvent> {
  * "unknown".
  */
 async function applyModelOption(ctx: AppContext, sessionId: string, model: string): Promise<void> {
-  const option = findModelOption(ctx.manager.getConfigOptions(sessionId));
+  const configOptions = ctx.manager.getConfigOptions(sessionId);
+  // Callers repeat their model on every turn; re-applying an unchanged value
+  // costs an ACP round-trip and spams the transcript with config_changed.
+  if (currentModelOf(configOptions) === model) return;
+
+  const option = findModelOption(configOptions);
   if (!option) {
     throw new GatewayError(
       "MODEL_SWITCH_UNSUPPORTED",

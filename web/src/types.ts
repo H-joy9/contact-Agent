@@ -93,6 +93,9 @@ export interface SessionMeta {
   createdAt: string;
   lastActivity: string;
   agentSessionId?: string;
+  /** Model the session runs with; absent on records written before it was tracked. */
+  model?: string;
+  live?: boolean;
 }
 
 export interface ApprovalOption {

@@ -22,6 +22,7 @@ export const ROUTES = {
   approval: "/v1/sessions/:id/approvals/:aid",
   config: "/v1/sessions/:id/config",
   interrupt: "/v1/sessions/:id/interrupt",
+  closeSession: "/v1/sessions/:id/close",
 } as const;
 
 export interface Invocation {

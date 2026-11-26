@@ -23,6 +23,7 @@ export type TimelineItem =
       resolved?: string;
     }
   | { kind: "turn_end"; stopReason: string; durationMs: number }
+  | { kind: "config"; configId: string; value: string }
   | { kind: "error"; code: string; message: string };
 
 function str(value: unknown, fallback = ""): string {
@@ -33,6 +34,19 @@ export function applyEvent(items: TimelineItem[], event: GatewayEvent): Timeline
   const data = event.data ?? {};
 
   switch (event.type) {
+    // The gateway records the prompt on the turn marker; without this the
+    // transcript showed only agent replies, never what the user asked.
+    case "turn_started": {
+      const text = str(data.input);
+      return text ? [...items, { kind: "user", text }] : items;
+    }
+
+    case "config_changed": {
+      const configId = str(data.configId);
+      const value = str(data.value);
+      if (!configId || !value) return items;
+      return [...items, { kind: "config", configId, value }];
+    }
     case "message_delta": {
       const text = str(data.text);
       if (!text) return items;

@@ -208,6 +208,16 @@ function ItemView({ item }: { item: TimelineItem }) {
       return <PlanCard entries={item.entries} />;
     case "approval":
       return <ApprovalNote resolved={item.resolved} />;
+    case "config":
+      return (
+        <div className="config-note">
+          <Wrench size={14} aria-hidden="true" />
+          <span>
+            配置变更 · <strong className="mono">{item.configId}</strong> →{" "}
+            <span className="mono">{item.value}</span>
+          </span>
+        </div>
+      );
     case "turn_end":
       return (
         <div className="turn-end">

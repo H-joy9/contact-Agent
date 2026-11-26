@@ -13,9 +13,16 @@ function toDto(meta: Record<string, unknown> & { id: string }): Record<string, u
 }
 
 export function registerSessionRoutes(app: FastifyInstance, ctx: AppContext): void {
+  // A live session's config is fresher than the persisted meta (a config
+  // change is written through, but older records predate the model field).
+  const withModel = <T extends { id: string; model?: string }>(meta: T): T & { model?: string } => ({
+    ...meta,
+    model: ctx.manager.modelOf(meta.id) ?? meta.model,
+  });
+
   app.get(ROUTES.sessions, async () => ({
     sessions: ctx.manager.list().map((meta) => ({
-      ...meta,
+      ...withModel(meta),
       live: ctx.manager.isLive(meta.id),
     })),
   }));
@@ -25,7 +32,11 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: AppContext): vo
     const meta = ctx.manager.getMeta(id);
     if (!meta) throw new GatewayError("SESSION_NOT_FOUND", `unknown session: ${id}`);
     const status = ctx.manager.statusOf(id);
-    return toDto({ ...meta, ...(status ?? {}) });
+    return toDto({
+      ...withModel(meta),
+      live: ctx.manager.isLive(meta.id),
+      ...(status ?? {}),
+    });
   });
 
   app.post(ROUTES.interrupt, async (request, reply) => {
@@ -33,6 +44,15 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: AppContext): vo
     await ctx.manager.interrupt(id);
     reply.status(202);
     return { ok: true };
+  });
+
+  // Stops the agent process but keeps the record (contrast: DELETE removes a
+  // non-live record entirely).
+  app.post(ROUTES.closeSession, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    await ctx.manager.closeLive(id);
+    reply.status(204);
+    return null;
   });
 
   app.delete(ROUTES.session, async (request, reply) => {

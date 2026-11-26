@@ -525,12 +525,17 @@ a {
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   background: var(--surface-3);
   color: var(--text);
 }
 
-.icon-btn.danger:hover {
+.icon-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.icon-btn.danger:hover:not(:disabled) {
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -1402,8 +1407,8 @@ a {
 }
 
 .session-id {
-  font-size: 11px;
-  color: var(--faint);
+  font-size: 12px;
+  color: var(--text-soft);
 }
 
 .chat-layout {
@@ -2754,9 +2759,17 @@ kbd {
 }
 
 .sessions td {
-  padding: 10px 14px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
+}
+
+.sessions tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.sessions tbody tr:hover {
+  background: var(--surface-2);
 }
 
 .sessions tbody tr {
@@ -2777,16 +2790,16 @@ kbd {
 }
 
 .cell-sub {
-  font-size: 11px;
-  color: var(--faint);
+  font-size: 12px;
+  color: var(--muted-2);
   margin-top: 2px;
 }
 
 .row-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 2px;
-  opacity: 0.5;
+  gap: 4px;
+  opacity: 0.72;
   transition: opacity var(--dur) var(--ease);
 }
 
@@ -2795,54 +2808,174 @@ tr:hover .row-actions,
   opacity: 1;
 }
 
-.drawer-backdrop {
+/* Centered session-detail dialog (replaces the old side drawer). */
+.modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
-  display: flex;
-  justify-content: flex-end;
-  background: rgba(4, 5, 9, 0.66);
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(4, 5, 9, 0.55);
   backdrop-filter: blur(6px);
   animation: fade-in 150ms var(--ease);
 }
 
-.transcript-drawer {
-  width: 560px;
-  max-width: 100%;
-  height: 100%;
+.session-modal {
+  width: min(920px, calc(100vw - 48px));
+  max-height: min(86vh, 900px);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
   background: var(--surface);
-  border-left: 1px solid var(--border);
   box-shadow: var(--shadow);
-  animation: slide-in 200ms var(--ease);
+  animation: modal-in 180ms var(--ease);
 }
 
-.drawer-head {
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop,
+  .session-modal {
+    animation: none;
+  }
+}
+
+.modal-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
   padding: 18px 20px;
   border-bottom: 1px solid var(--border);
 }
 
-.drawer-head h2 {
-  font-size: 18px;
+.modal-id {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.modal-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.modal-title {
+  min-width: 0;
+}
+
+.modal-title .eyebrow {
+  margin-bottom: 2px;
+}
+
+.modal-title h2 {
+  font-size: 19px;
   font-weight: 600;
 }
 
-.drawer-head code {
+.modal-title code {
   display: block;
-  margin-top: 5px;
-  font-size: 11px;
-  color: var(--faint);
+  margin-top: 2px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted-2);
 }
 
-.drawer-body {
+/* Runtime facts for an archived session: who ran it, with which model. */
+.session-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.session-meta > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.session-meta dt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.session-meta dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-body {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 16px 20px;
+  background: var(--surface);
+}
+
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.modal-foot-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.config-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-left: 36px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-strong);
+  color: var(--muted);
+  font-size: 12px;
 }
 
 /* =========================================================
@@ -3108,8 +3241,18 @@ tr:hover .row-actions,
     flex-direction: column;
   }
 
-  .transcript-drawer {
+  .session-modal {
     width: 100%;
+    max-height: 92vh;
+  }
+
+  .session-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .modal-foot {
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .sessions {

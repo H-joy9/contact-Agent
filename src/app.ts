@@ -73,6 +73,22 @@ export function createContext(config: Config, log: Logger): AppContext {
     log.warn({ err }, "seq restoration failed; counters start at 0");
   }
 
+  // A previous gateway process is gone, so a session it left "live" has no
+  // host behind it. Mark those "dead" (resumable), not "closed", so the
+  // archive reports the truth and the "send a message to resume" hint applies.
+  try {
+    const LIVE_STATES = new Set(["starting", "ready", "busy", "waiting_approval"]);
+    let stale = 0;
+    for (const meta of store.list()) {
+      if (!LIVE_STATES.has(meta.state)) continue;
+      store.patch(meta.id, { state: "dead" });
+      stale += 1;
+    }
+    if (stale > 0) log.info({ sessions: stale }, "marked stale sessions as dead");
+  } catch (err) {
+    log.warn({ err }, "stale session reconciliation failed");
+  }
+
   const approval = new ApprovalBroker({
     timeoutMs: config.approvalTimeoutMs,
     emit: (sessionId, type, data) => {

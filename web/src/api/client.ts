@@ -99,6 +99,11 @@ export function interruptSession(id: string): Promise<void> {
   return api<void>(`/v1/sessions/${encodeURIComponent(id)}/interrupt`, { method: "POST" });
 }
 
+/** Stops the session's agent process; the archive record is kept. */
+export function closeLiveSession(id: string): Promise<void> {
+  return api<void>(`/v1/sessions/${encodeURIComponent(id)}/close`, { method: "POST" });
+}
+
 export function resolveApproval(
   sessionId: string,
   approvalId: string,
