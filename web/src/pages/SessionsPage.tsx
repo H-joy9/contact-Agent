@@ -1,17 +1,19 @@
 import {
   ArrowClockwise,
+  CaretDown,
   ClockCounterClockwise,
   Eye,
   Play,
+  Robot,
   Trash,
   X,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
-import { deleteSession, getSessions, getTranscript } from "../api/client";
+import { deleteSession, getAgents, getSessions, getTranscript } from "../api/client";
 import { SessionStateBadge } from "../components/AgentStatusBadge";
 import { Timeline } from "../components/Timeline";
 import { rebuild } from "../lib/timeline";
-import type { GatewayEvent, SessionMeta } from "../types";
+import type { AgentInfo, GatewayEvent, SessionMeta } from "../types";
 
 type Filter = "all" | "active" | "closed";
 
@@ -25,15 +27,26 @@ const ACTIVE = new Set(["ready", "busy", "waiting_approval", "starting"]);
 
 export function SessionsPage() {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [agentFilter, setAgentFilter] = useState<string>("all");
   const [viewing, setViewing] = useState<{ id: string; events: GatewayEvent[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [loading, setLoading] = useState(false);
 
+  // Only ready agents are offered as filter options — listing all 45 catalog
+  // entries would bury the ones that can actually run sessions.
+  const readyAgents = useMemo(
+    () => agents.filter((agent) => agent.state === "ready"),
+    [agents],
+  );
+
   const load = async () => {
     setLoading(true);
     try {
-      setSessions(await getSessions());
+      const [sessionList, agentList] = await Promise.all([getSessions(), getAgents()]);
+      setSessions(sessionList);
+      setAgents(agentList);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -56,10 +69,17 @@ export function SessionsPage() {
 
   const filtered = useMemo(
     () =>
-      sessions.filter((session) =>
-        filter === "all" ? true : filter === "active" ? ACTIVE.has(session.state) : !ACTIVE.has(session.state),
-      ),
-    [sessions, filter],
+      sessions.filter((session) => {
+        const matchesState =
+          filter === "all"
+            ? true
+            : filter === "active"
+              ? ACTIVE.has(session.state)
+              : !ACTIVE.has(session.state);
+        const matchesAgent = agentFilter === "all" || session.agentId === agentFilter;
+        return matchesState && matchesAgent;
+      }),
+    [sessions, filter, agentFilter],
   );
 
   const view = async (id: string) => {
@@ -113,6 +133,24 @@ export function SessionsPage() {
             </button>
           ))}
         </div>
+        <label className="field agent-filter">
+          <div className="control">
+            <Robot size={14} aria-hidden="true" className="control-icon" />
+            <select
+              value={agentFilter}
+              onChange={(event) => setAgentFilter(event.target.value)}
+              aria-label="按 Agent 筛选会话"
+            >
+              <option value="all">全部 Agent</option>
+              {readyAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name} · {agent.id}
+                </option>
+              ))}
+            </select>
+            <CaretDown size={12} aria-hidden="true" className="control-caret" />
+          </div>
+        </label>
         <span className="muted small">
           {filtered.length} / {sessions.length} 个会话
         </span>

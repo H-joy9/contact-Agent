@@ -9,6 +9,15 @@ const ConfigSchema = z.object({
   dataDir: z.string(),
   workspaceRoots: z.array(z.string()).default([]),
   approvalTimeoutMs: z.coerce.number().int().positive().default(600_000),
+  /**
+   * Gateway-wide approval policy for callers that cannot answer permission
+   * requests mid-turn (any OpenAI-compatible client). Requests may still
+   * override it per call via `agentApproval`.
+   *   ask        — park and wait for an explicit decision (default)
+   *   allow_once — auto-approve every permission request
+   *   deny       — auto-deny every permission request
+   */
+  defaultApproval: z.enum(["ask", "allow_once", "deny"]).default("ask"),
   startTimeoutMs: z.coerce.number().int().positive().default(20_000),
   maxConcurrentSessions: z.coerce.number().int().positive().default(4),
   allowProbe: z.boolean().default(false),
@@ -38,6 +47,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: dataDir(env),
     workspaceRoots: roots,
     approvalTimeoutMs: env.AGENT_GATEWAY_APPROVAL_TIMEOUT_MS,
+    defaultApproval: env.AGENT_GATEWAY_DEFAULT_APPROVAL || undefined,
     startTimeoutMs: env.AGENT_GATEWAY_START_TIMEOUT_MS,
     maxConcurrentSessions: env.AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS,
     allowProbe: bool(env.AGENT_GATEWAY_ALLOW_PROBE),

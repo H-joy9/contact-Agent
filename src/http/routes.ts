@@ -12,6 +12,7 @@ export const ROUTES = {
   agentCard: "/agents/:id/.well-known/agent-card.json",
   a2a: "/agents/:id/a2a",
 
+  settings: "/v1/settings",
   sessions: "/v1/sessions",
   session: "/v1/sessions/:id",
   events: "/v1/sessions/:id/events",

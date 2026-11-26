@@ -13,6 +13,7 @@ import { registerApprovalRoutes } from "./routes.approvals.js";
 import { registerConfigRoutes } from "./routes.config.js";
 import { registerMessageRoutes } from "./routes.messages.js";
 import { registerSessionRoutes } from "./routes.sessions.js";
+import { registerSettingsRoutes } from "./routes.settings.js";
 import { registerSystemRoutes } from "./routes.system.js";
 import { checkRequest } from "./security.js";
 
@@ -59,6 +60,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   });
 
   registerSystemRoutes(app, ctx);
+  registerSettingsRoutes(app, ctx);
   registerAgentRoutes(app, ctx);
   registerCatalogRoutes(app, ctx);
   registerSessionRoutes(app, ctx);

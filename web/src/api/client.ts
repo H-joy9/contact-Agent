@@ -55,6 +55,23 @@ export function getSessions(): Promise<SessionMeta[]> {
   return api<{ sessions: SessionMeta[] }>("/v1/sessions").then((r) => r.sessions);
 }
 
+export type ApprovalMode = "ask" | "allow_once" | "deny";
+
+export interface GatewaySettings {
+  defaultApproval: ApprovalMode;
+}
+
+export function getSettings(): Promise<GatewaySettings> {
+  return api<{ settings: GatewaySettings }>("/v1/settings").then((r) => r.settings);
+}
+
+export function patchSettings(patch: Partial<GatewaySettings>): Promise<GatewaySettings> {
+  return api<{ settings: GatewaySettings }>("/v1/settings", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  }).then((r) => r.settings);
+}
+
 export function deleteSession(id: string): Promise<void> {
   return api<void>(`/v1/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

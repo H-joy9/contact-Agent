@@ -72,17 +72,42 @@ export function setAgentError(
   runtimeErrors.set(id, { ...error, at: nowIso() });
   probedOk.delete(id);
   persist(stateFile ? path.dirname(stateFile) : path.join(process.cwd(), "data"));
+  notifyStateChange();
 }
 
 export function clearAgentError(id: string): void {
   runtimeErrors.delete(id);
   persist(stateFile ? path.dirname(stateFile) : path.join(process.cwd(), "data"));
+  notifyStateChange();
 }
 
 /** Record that a live ACP handshake with this agent succeeded. */
 export function markProbedOk(id: string): void {
   probedOk.add(id);
   persist(stateFile ? path.dirname(stateFile) : path.join(process.cwd(), "data"));
+  notifyStateChange();
+}
+
+/**
+ * Verdict changes are rare and explicit; callers that cache discovery results
+ * (the HTTP layer does) subscribe here to drop the cache immediately instead
+ * of waiting for a TTL.
+ */
+const stateListeners = new Set<() => void>();
+
+export function onAgentStateChange(cb: () => void): () => void {
+  stateListeners.add(cb);
+  return () => stateListeners.delete(cb);
+}
+
+function notifyStateChange(): void {
+  for (const cb of stateListeners) {
+    try {
+      cb();
+    } catch {
+      /* a broken listener must not break state writes */
+    }
+  }
 }
 
 export const KNOWN_CANDIDATES = [

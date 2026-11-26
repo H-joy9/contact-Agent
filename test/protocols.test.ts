@@ -24,6 +24,7 @@ const config: Config = {
   dataDir,
   workspaceRoots: [],
   approvalTimeoutMs: 10_000,
+  defaultApproval: "ask",
   startTimeoutMs: 20_000,
   maxConcurrentSessions: 10,
   allowProbe: false,

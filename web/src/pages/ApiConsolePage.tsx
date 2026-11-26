@@ -8,6 +8,7 @@ import {
   Copy,
   Cube,
   FloppyDisk,
+  FolderOpen,
   Info,
   Keyhole,
   LinkBreak,
@@ -29,13 +30,17 @@ import {
   getAgents,
   getLastTurn,
   getSessions,
+  getSettings,
   getTranscript,
   interruptSession,
+  patchSettings,
   resolveApproval,
+  type ApprovalMode,
 } from "../api/client";
 import { streamMessage } from "../api/sse";
 import type { AgentInfo, ApprovalOption, GatewayEvent, SessionMeta } from "../types";
 import { AgentStatusBadge } from "../components/AgentStatusBadge";
+import { ApprovalModeSelect } from "../components/ApprovalModeSelect";
 import { Splitter } from "../components/Splitter";
 import { LIMITS, defaultSizes, loadSizes, saveSizes, type PaneSizes } from "../lib/layout";
 import {
@@ -243,6 +248,9 @@ export function ApiConsolePage() {
   const [showOthers, setShowOthers] = useState(false);
   const [lastSession, setLastSession] = useState<SessionMeta | null>(null);
   const [loadingSession, setLoadingSession] = useState(false);
+  // Gateway-wide approval policy (persisted server-side, applies to external
+  // OpenAI / A2A callers; console runs always demonstrate the ask flow).
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>("ask");
   // User-defined ordering of the agent list (pin / move up / move down).
   const [order, setOrder] = useState<OrderMap>(() => loadOrder());
   // Auto-scroll the console ledger to the newest line on every append.
@@ -256,6 +264,24 @@ export function ApiConsolePage() {
     saveSizes(sizes);
   }, [sizes]);
 
+  useEffect(() => {
+    void getSettings()
+      .then((settings) => setApprovalMode(settings.defaultApproval))
+      .catch(() => {
+        /* keep the ask default when settings are unavailable */
+      });
+  }, []);
+
+  const changeApprovalMode = async (mode: ApprovalMode): Promise<void> => {
+    setApprovalMode(mode);
+    try {
+      const settings = await patchSettings({ defaultApproval: mode });
+      setApprovalMode(settings.defaultApproval);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   // Selecting an unavailable agent must reveal the collapsed group.
   useEffect(() => {
     const current = agents.find((a) => a.id === agentId);
@@ -266,18 +292,18 @@ export function ApiConsolePage() {
     setSizes((prev) => ({ ...prev, [key]: value }));
   };
 
-  // Most recent non-closed session of the currently selected agent — the
-  //「载入上次会话」target. Sessions are agent-scoped: cross-agent reuse is
-  // rejected by the gateway (409), and closed sessions cannot be continued.
+  // Most recent session of the currently selected agent — the「载入上次会话」
+  // target. No state filter: `closed` only means "not currently live"; its
+  // transcript is intact and the gateway resumes it via session/load (the
+  // list is already sorted by lastActivity desc). Agent-scoped by design —
+  // cross-agent reuse is rejected by the gateway (409).
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         const sessions = await getSessions();
         if (cancelled) return;
-        setLastSession(
-          sessions.find((s) => s.agentId === agentId && s.state !== "closed") ?? null,
-        );
+        setLastSession(sessions.find((s) => s.agentId === agentId) ?? null);
       } catch {
         if (!cancelled) setLastSession(null);
       }
@@ -1085,37 +1111,46 @@ data: [DONE]`,
       <div
         className="work"
         style={{
-          gridTemplateRows: `40px minmax(0, ${sizes.request}fr) 7px minmax(0, ${
+          gridTemplateRows: `48px minmax(0, ${sizes.request}fr) 7px minmax(0, ${
             1 - sizes.request
           }fr)`,
         }}
       >
-        <div className="wtabs" role="tablist" aria-label="选择协议">
-          <button
-            role="tab"
-            aria-selected={protocol === "openai"}
-            className={`wtab ${protocol === "openai" ? "on" : ""}`}
-            onClick={() => setProtocol("openai")}
-          >
-            OpenAI 兼容
-          </button>
-          <button
-            role="tab"
-            aria-selected={protocol === "a2a"}
-            className={`wtab ${protocol === "a2a" ? "on" : ""}`}
-            onClick={() => setProtocol("a2a")}
-          >
-            A2A
-          </button>
-          <span className="spacer">
-            <span className="wpill">{protocol}</span>
-            <span className="mono" title={workspace}>{workspace}</span>
+        <div className="wtabs">
+          <div className="wtab-group" role="tablist" aria-label="选择协议">
             <button
-              className="btn primary sm"
+              role="tab"
+              aria-selected={protocol === "openai"}
+              className={`wtab ${protocol === "openai" ? "on" : ""}`}
+              onClick={() => setProtocol("openai")}
+            >
+              OpenAI 兼容
+            </button>
+            <button
+              role="tab"
+              aria-selected={protocol === "a2a"}
+              className={`wtab ${protocol === "a2a" ? "on" : ""}`}
+              onClick={() => setProtocol("a2a")}
+            >
+              A2A
+            </button>
+          </div>
+          <span className="spacer">
+            <ApprovalModeSelect
+              value={approvalMode}
+              onChange={(mode) => void changeApprovalMode(mode)}
+            />
+            <span className="wtabs-sep" aria-hidden="true" />
+            <span className="workspace" title={workspace}>
+              <FolderOpen size={13} aria-hidden="true" />
+              <span className="mono">{workspace}</span>
+            </span>
+            <button
+              className="btn primary run-btn"
               onClick={() => void runFlow()}
               disabled={running || !agentId}
             >
-              <PaperPlaneTilt size={14} weight="fill" aria-hidden="true" />
+              <PaperPlaneTilt size={15} weight="fill" aria-hidden="true" />
               {running ? "执行中…" : "执行"}
             </button>
           </span>

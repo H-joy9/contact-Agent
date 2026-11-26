@@ -296,30 +296,34 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
         });
       }
 
-      if (body.agentApproval && body.agentApproval !== "ask") {
-        const from = handle.startSeq;
-        ctx.bus.subscribe(sessionId, from, (event) => {
-          if (event.type !== "permission_request") return;
-          const approvalId = String(event.data.approvalId ?? "");
-          const options = Array.isArray(event.data.options)
-            ? (event.data.options as { optionId?: unknown; kind?: unknown }[])
-            : [];
-          let decision: string | null = null;
-          if (body.agentApproval === "allow_once") {
-            const allow = options.find((option) => {
-              const kind = String(option.kind ?? "");
-              const id = String(option.optionId ?? "");
-              return kind.startsWith("allow") || id.startsWith("allow");
-            });
-            decision = allow ? String(allow.optionId ?? "") : null;
-          }
-          try {
-            ctx.approval.resolve(approvalId, decision);
-          } catch {
-            /* already resolved or expired */
-          }
+      // Effective policy: per-request override, else the gateway default. An
+  // OpenAI client has no channel to answer a permission request mid-stream,
+  // so `ask` only works with an out-of-band approver (console / REST).
+  const approvalMode = body.agentApproval ?? ctx.settings.get().defaultApproval;
+  if (approvalMode !== "ask") {
+    const from = handle.startSeq;
+    ctx.bus.subscribe(sessionId, from, (event) => {
+      if (event.type !== "permission_request") return;
+      const approvalId = String(event.data.approvalId ?? "");
+      const options = Array.isArray(event.data.options)
+        ? (event.data.options as { optionId?: unknown; kind?: unknown }[])
+        : [];
+      let decision: string | null = null;
+      if (approvalMode === "allow_once") {
+        const allow = options.find((option) => {
+          const kind = String(option.kind ?? "");
+          const id = String(option.optionId ?? "");
+          return kind.startsWith("allow") || id.startsWith("allow");
         });
+        decision = allow ? String(allow.optionId ?? "") : null;
       }
+      try {
+        ctx.approval.resolve(approvalId, decision);
+      } catch {
+        /* already resolved or expired */
+      }
+    });
+  }
 
       const finishTurn = (answer: string): void => {
         try {

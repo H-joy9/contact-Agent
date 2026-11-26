@@ -3,7 +3,7 @@ import type { Config } from "./config.js";
 import type { Logger } from "./logger.js";
 import { loadCatalog } from "./agents/catalog.js";
 import { cleanupStale } from "./agents/pids.js";
-import { discover, initAgentState } from "./agents/discovery.js";
+import { discover, initAgentState, onAgentStateChange } from "./agents/discovery.js";
 import type { AgentEntry, DiscoveredAgent } from "./agents/types.js";
 import { A2AExecutor } from "./a2a/executor.js";
 import { A2ATaskStore } from "./a2a/task-store.js";
@@ -12,6 +12,7 @@ import { ApprovalBroker } from "./core/approval-broker.js";
 import { EventBus } from "./core/event-bus.js";
 import { SessionManager } from "./core/session-manager.js";
 import { SessionStore } from "./store/sessions.js";
+import { SettingsStore } from "./store/settings.js";
 
 export interface AppContext {
   config: Config;
@@ -24,7 +25,10 @@ export interface AppContext {
   manager: SessionManager;
   tasks: A2ATaskStore;
   a2a: A2AExecutor;
-  discover: () => DiscoveredAgent[];
+  /** Runtime-mutable gateway settings (approval policy). */
+  settings: SettingsStore;
+  /** Cached discovery; pass `{ refresh: true }` to force a filesystem rescan. */
+  discover: (opts?: { refresh?: boolean }) => DiscoveredAgent[];
 }
 
 export function createContext(config: Config, log: Logger): AppContext {
@@ -79,6 +83,30 @@ export function createContext(config: Config, log: Logger): AppContext {
   const models = new ModelRegistry(config.dataDir);
   const manager = new SessionManager({ config, catalog, bus, store, approval, models, log });
   const tasks = new A2ATaskStore(config.dataDir);
+  // Runtime settings (approval policy) — env seeds the initial value, the UI
+  // can change it and the change survives restarts.
+  const settings = new SettingsStore(config.dataDir, {
+    defaultApproval: config.defaultApproval,
+  });
+
+  // Discovery is a filesystem scan (PATH lookups for every entry): measured
+  // ~600ms on a busy Windows PATH. Cache it briefly; explicit rescans pass
+  // refresh, and verdict changes (handshake/errors) bust the cache immediately.
+  let discoveryCache: ReturnType<typeof discover> | null = null;
+  let discoveryCacheAt = 0;
+  const DISCOVERY_TTL_MS = 30_000;
+  const discoverCached = (opts: { refresh?: boolean } = {}) => {
+    const now = Date.now();
+    if (!opts.refresh && discoveryCache && now - discoveryCacheAt < DISCOVERY_TTL_MS) {
+      return discoveryCache;
+    }
+    discoveryCache = discover(catalog, { dataRoot: config.dataDir });
+    discoveryCacheAt = now;
+    return discoveryCache;
+  };
+  onAgentStateChange(() => {
+    discoveryCache = null;
+  });
 
   const context: AppContext = {
     config,
@@ -90,8 +118,9 @@ export function createContext(config: Config, log: Logger): AppContext {
     models,
     manager,
     tasks,
+    settings,
     a2a: undefined as unknown as A2AExecutor,
-    discover: () => discover(catalog, { dataRoot: config.dataDir }),
+    discover: discoverCached,
   };
 
   context.a2a = new A2AExecutor(context, tasks);

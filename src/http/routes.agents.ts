@@ -16,7 +16,8 @@ const querySchema = z.object({
 export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get(ROUTES.agents, async (request) => {
     const query = querySchema.parse(request.query ?? {});
-    let agents = ctx.discover();
+    // refresh=true bypasses the discovery cache (the UI's「重新扫描」button).
+    let agents = ctx.discover({ refresh: query.refresh === "true" });
 
     if (query.deep === "true") {
       if (!ctx.config.allowProbe) {

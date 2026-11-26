@@ -82,6 +82,10 @@ class TaskRuntime {
     readonly handle: TurnHandle,
     record: TaskRecord,
     private readonly onFinish: () => void,
+    private readonly approvalPolicy: {
+      mode: "ask" | "allow_once" | "deny";
+      resolve: (approvalId: string, optionId: string | null) => void;
+    } = { mode: "ask", resolve: () => undefined },
   ) {
     this.record = record;
     this.task = asTask(record);
@@ -215,8 +219,35 @@ class TaskRuntime {
       }
 
       case "permission_request": {
+        const approvalId = String(event.data.approvalId ?? "");
+        const policy = this.approvalPolicy.mode;
+        // Gateway default policy (same knob the OpenAI surface uses): unattended
+        // callers never see INPUT_REQUIRED — the decision is made internally.
+        if (policy !== "ask") {
+          const options = Array.isArray(event.data.options)
+            ? (event.data.options as { optionId?: unknown; kind?: unknown }[])
+            : [];
+          let decision: string | null = null;
+          if (policy === "allow_once") {
+            const allow = options.find((option) => {
+              const kind = String(option.kind ?? "");
+              const id = String(option.optionId ?? "");
+              return kind.startsWith("allow") || id.startsWith("allow");
+            });
+            decision = allow ? String(allow.optionId ?? "") : null;
+          }
+          try {
+            this.approvalPolicy.resolve(approvalId, decision);
+          } catch {
+            /* already resolved or expired */
+          }
+          this.setState("TASK_STATE_WORKING", {
+            message: agentMessage(policy === "allow_once" ? "已按默认策略自动批准。" : "已按默认策略自动拒绝。"),
+          });
+          return;
+        }
         const message = approvalRequestMessage({
-          approvalId: String(event.data.approvalId ?? ""),
+          approvalId,
           turnId: event.turnId,
           toolCall: event.data.toolCall ?? null,
           options: event.data.options ?? [],
@@ -305,9 +336,18 @@ export class A2AExecutor {
       throw mapError(err);
     }
 
-    const runtime = new TaskRuntime(this.store, handle, this.store.get(taskId)!, () => {
-      this.runtimes.delete(taskId);
-    });
+    const runtime = new TaskRuntime(
+      this.store,
+      handle,
+      this.store.get(taskId)!,
+      () => {
+        this.runtimes.delete(taskId);
+      },
+      {
+        mode: this.ctx.settings.get().defaultApproval,
+        resolve: (approvalId, optionId) => this.ctx.approval.resolve(approvalId, optionId),
+      },
+    );
     this.runtimes.set(taskId, runtime);
     runtime.setState("TASK_STATE_WORKING");
     return runtime;
