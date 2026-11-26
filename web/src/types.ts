@@ -50,6 +50,15 @@ export interface Invocation {
   response?: string;
 }
 
+/**
+ * A model id observed on a live ACP session. `owned_by` is the agent id — the
+ * gateway never invents models, it only reports what agents advertised.
+ */
+export interface ModelInfo {
+  id: string;
+  owned_by: string;
+}
+
 export interface GatewayEvent {
   seq: number;
   ts: string;

@@ -52,7 +52,41 @@ with sync_playwright() as p:
     # Console flow: pick the mock agent, execute a real OpenAI turn end-to-end
     page.fill("input[aria-label='搜索 agent']", "mock")
     page.click(".ctx-item:has-text('mock')")
+    # Manual model discovery: probes the agent (nothing is live yet) and fills
+    # the selector from the fresh ACP answer instead of the stale cache.
+    page.click("button:has-text('获取模型')")
+    page.wait_for_selector("text=已获取 2 个模型", timeout=40000)
     page.fill("textarea[aria-label='消息内容']", "hello from browser")
+
+    # Agent picker: grouped (可用 / 未就绪) and searchable instead of a native
+    # 46-row <select>.
+    page.click("button[aria-label^='选择 Agent']")
+    page.wait_for_selector(".picker-menu", timeout=10000)
+    page.wait_for_selector(".picker-group-head:has-text('可用')", timeout=5000)
+    page.wait_for_selector(".picker-group-head:has-text('未就绪')", timeout=5000)
+    page.fill(".picker-search input", "claude")
+    page.wait_for_selector(".picker-option:has-text('Claude Agent')", timeout=5000)
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".picker-menu", state="detached", timeout=5000)
+
+    # Model selector: only models the agent advertised are offered, grouped by
+    # provider, and the sample body must carry the choice.
+    page.click("button[aria-label^='选择模型']")
+    page.wait_for_selector(".picker-menu", timeout=10000)
+    page.wait_for_selector(".picker-group-head:has-text('内置')", timeout=5000)
+    page.wait_for_function(
+        "document.activeElement?.classList.contains('picker-option')", timeout=5000
+    )
+    # mock only exposes two models, so the search box is intentionally hidden
+    # (it appears at 8+ options). Navigate with the keyboard: the selected
+    # "默认" row has focus, two ArrowDowns land on mock-pro.
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    focused = page.evaluate("document.activeElement?.textContent ?? ''")
+    assert "mock-pro" in focused, f"keyboard focus did not reach mock-pro: {focused}"
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".picker-menu", state="detached", timeout=5000)
+    page.wait_for_selector(".req-pane pre:has-text('\"model\": \"mock-pro\"')", timeout=10000)
     page.screenshot(path=f"{OUT}/01-setup.png", full_page=True)
     page.click("button:has-text('执行')")
 
@@ -60,6 +94,21 @@ with sync_playwright() as p:
     page.wait_for_timeout(800)
     page.screenshot(path=f"{OUT}/02-run.png", full_page=True)
     page.wait_for_selector("text=chat.completion", timeout=20000)
+    # The gateway echoes the requested model, proving it reached the request.
+    page.wait_for_selector(".resp-pane pre:has-text('\"model\": \"mock-pro\"')", timeout=20000)
+
+    # Same selection must show up in A2A's metadata.model and run there too.
+    page.click("button[role='tab']:has-text('A2A')")
+    page.wait_for_selector("text=发送任务", timeout=20000)
+    page.wait_for_selector(
+        ".req-pane pre:has-text('\"model\": \"mock-pro\"')", timeout=10000
+    )
+    page.screenshot(path=f"{OUT}/02b-a2a-model.png", full_page=True)
+    page.click("button:has-text('执行')")
+    page.wait_for_selector("text=流程结束", timeout=30000)
+    page.wait_for_selector(".resp-pane pre:has-text('TASK_STATE_COMPLETED')", timeout=20000)
+    page.click("button[role='tab']:has-text('OpenAI 兼容')")
+    page.wait_for_selector("text=发送消息", timeout=20000)
 
     # cleanup: remove the console-created session
     cleanup_active(page)

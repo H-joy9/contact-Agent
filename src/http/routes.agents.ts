@@ -33,6 +33,9 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
               dataRoot: ctx.config.dataDir,
             });
             const result = await probeAgent(launch, ctx.config.startTimeoutMs);
+            // A deep check is a real ACP handshake, so its configOptions are
+            // authoritative: keep the model cache in step without an extra probe.
+            if (result.ok) ctx.models.refresh(agent.id, result.configOptions ?? []);
             return {
               ...agent,
               state: result.ok ? ("ready" as const) : ("unknown" as const),
@@ -86,6 +89,41 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
     };
   });
 
+  /**
+   * Explicitly re-reads an agent's model list.
+   *
+   * Cache-first: a live session already holds the freshest `configOptions`,
+   * so no process is spawned. Only when nothing is live does this start a
+   * throwaway ACP session (same cost as one `probeAgent`) and close it.
+   */
+  app.post(ROUTES.agentModelsRefresh, async (request) => {
+    const { id } = request.params as { id: string };
+    const entry = ctx.catalog.find((agent) => agent.id === id);
+    if (!entry) throw new GatewayError("AGENT_NOT_FOUND", `unknown agent: ${id}`);
+
+    const live = ctx.manager.liveConfigOptionsOf(id);
+    if (live) {
+      ctx.models.refresh(id, live);
+      return { agentId: id, models: ctx.models.modelsOf(id), source: "live" as const };
+    }
+
+    const launch = await resolveLaunch(entry, process.cwd(), { dataRoot: ctx.config.dataDir }).catch(
+      (err: Error) => {
+        throw new GatewayError("AGENT_NOT_READY", err.message, { agent: id });
+      },
+    );
+
+    const probe = await probeAgent(launch, ctx.config.startTimeoutMs);
+    if (!probe.ok) {
+      throw new GatewayError("AGENT_ERROR", probe.error ?? "model probe failed", {
+        agent: id,
+        ...(probe.stderrTail?.length ? { stderrTail: probe.stderrTail } : {}),
+      });
+    }
+    ctx.models.refresh(id, probe.configOptions ?? []);
+    return { agentId: id, models: ctx.models.modelsOf(id), source: "probe" as const };
+  });
+
   // Starts (or joins) the background install job for this agent. The package
   // name comes from the catalog, never from the request.
   app.post("/v1/agents/:id/install", async (request) => {
@@ -99,7 +137,12 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
         hint: spec.kind === "command" ? spec.line : spec.url,
       });
     }
-    const job = startInstall(id, spec, { dataRoot: ctx.config.dataDir });
+    const job = startInstall(id, spec, {
+      dataRoot: ctx.config.dataDir,
+      // The install probe already performed an ACP handshake; reuse its answer
+      // so a freshly upgraded agent's model list is correct immediately.
+      onProbe: (agentId, configOptions) => ctx.models.refresh(agentId, configOptions),
+    });
     return { job };
   });
 

@@ -70,6 +70,16 @@ function mapGatewayError(err: unknown): OpenAiError {
       case "INVALID_WORKSPACE":
       case "INVALID_REQUEST":
         return new OpenAiError(400, "invalid_request_error", err.message, err.code.toLowerCase());
+      case "MODEL_NOT_FOUND":
+        return new OpenAiError(404, "invalid_request_error", err.message, "model_not_found", "model");
+      case "MODEL_SWITCH_UNSUPPORTED":
+        return new OpenAiError(
+          400,
+          "invalid_request_error",
+          err.message,
+          "model_switch_unsupported",
+          "model",
+        );
       case "UNAUTHORIZED":
         return new OpenAiError(401, "authentication_error", err.message, "unauthorized");
       case "FORBIDDEN":
@@ -86,31 +96,6 @@ function mapGatewayError(err: unknown): OpenAiError {
 function sendError(reply: { status: (code: number) => { send: (body: unknown) => unknown } }, err: unknown): unknown {
   const mapped = mapGatewayError(err);
   return reply.status(mapped.status).send(errorBody(mapped.message, mapped.type, mapped.code, mapped.param));
-}
-
-interface ModelOption {
-  id: string;
-  values: string[];
-}
-
-function findModelOption(configOptions: Record<string, unknown>[]): ModelOption | null {
-  for (const option of configOptions) {
-    if (!option || typeof option !== "object") continue;
-    const record = option as { id?: unknown; category?: unknown; options?: unknown };
-    if (record.category !== "model" && record.id !== "model") continue;
-    const values = Array.isArray(record.options)
-      ? record.options
-          .map((item) => {
-            if (item && typeof item === "object" && "value" in item) {
-              return String((item as { value?: unknown }).value ?? "");
-            }
-            return String(item);
-          })
-          .filter(Boolean)
-      : [];
-    return { id: String(record.id ?? "model"), values };
-  }
-  return null;
 }
 
 interface PreparedTurn {
@@ -225,31 +210,11 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
         }
       }
 
-      const applyConfig = async (targetSessionId: string): Promise<void> => {
-        if (body.model && body.model !== "default") {
-          const options = ctx.manager.getConfigOptions(targetSessionId);
-          const modelOption = findModelOption(options);
-          if (!modelOption) {
-            fail(
-              400,
-              "invalid_request_error",
-              "the selected agent does not support model selection",
-              "model_switch_unsupported",
-              "model",
-            );
-          }
-          if (!modelOption.values.includes(body.model)) {
-            fail(
-              404,
-              "invalid_request_error",
-              `model '${body.model}' not found`,
-              "model_not_found",
-              "model",
-            );
-          }
-          await ctx.manager.setConfigOption(targetSessionId, modelOption.id, body.model);
-        }
+      // "default" is an ACP-visible value (claude-acp offers it as a model),
+      // not a model id: it means "leave the agent's own default alone".
+      const requestedModel = body.model && body.model !== "default" ? body.model : undefined;
 
+      const applyConfig = async (targetSessionId: string): Promise<void> => {
         const extra: Record<string, string> = { ...(body.agentConfig ?? {}) };
         if (body.reasoning_effort) extra.reasoning_effort = body.reasoning_effort;
         for (const [configId, value] of Object.entries(extra)) {
@@ -274,6 +239,7 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
           workspace: reuseSession ? undefined : effectiveWorkspace,
           title: `OpenAI · ${effectiveAgent ?? "agent"}`,
           input: prompt,
+          model: requestedModel,
           beforePrompt: applyConfig,
         });
       } catch (err) {
@@ -292,6 +258,7 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
           workspace: effectiveWorkspace ?? existing.cwd,
           title: `OpenAI · ${effectiveAgent ?? existing.agentId}`,
           input: prompt,
+          model: requestedModel,
           beforePrompt: applyConfig,
         });
       }

@@ -1,4 +1,4 @@
-import type { AgentInfo, GatewayEvent, InstallJob, SessionMeta } from "../types";
+import type { AgentInfo, GatewayEvent, InstallJob, ModelInfo, SessionMeta } from "../types";
 
 export class ApiError extends Error {
   readonly code: string;
@@ -53,6 +53,25 @@ export function getInstallJob(id: string): Promise<{ job: InstallJob }> {
 
 export function getSessions(): Promise<SessionMeta[]> {
   return api<{ sessions: SessionMeta[] }>("/v1/sessions").then((r) => r.sessions);
+}
+
+/** Models observed from live ACP sessions (GET /v1/models). */
+export function getModels(): Promise<ModelInfo[]> {
+  return api<{ data: ModelInfo[] }>("/v1/models").then((r) => r.data);
+}
+
+export interface ModelRefreshResult {
+  agentId: string;
+  models: string[];
+  /** `live` reuses an active session; `probe` started a throwaway ACP session. */
+  source: "live" | "probe";
+}
+
+/** Explicitly re-read one agent's model list (cache-first, then ACP probe). */
+export function refreshAgentModels(id: string): Promise<ModelRefreshResult> {
+  return api<ModelRefreshResult>(`/v1/agents/${encodeURIComponent(id)}/models/refresh`, {
+    method: "POST",
+  });
 }
 
 export type ApprovalMode = "ask" | "allow_once" | "deny";

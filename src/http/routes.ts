@@ -3,6 +3,7 @@ export const ROUTES = {
   doctor: "/v1/doctor",
   agents: "/v1/agents",
   agent: "/v1/agents/:id",
+  agentModelsRefresh: "/v1/agents/:id/models/refresh",
 
   /** OpenAI-compatible conversation surface. */
   chatCompletions: "/v1/chat/completions",
@@ -58,7 +59,7 @@ export function invocationFor(agentId: string): Record<string, Invocation> {
             messageId: "<uuid>",
             role: "user",
             parts: [{ kind: "text", text: "<text>" }],
-            metadata: { workspace: "<absolute-path>" },
+            metadata: { workspace: "<absolute-path>", model: "<model-id, optional>" },
           },
         },
       },

@@ -1,5 +1,6 @@
 import type { AppContext } from "../app.js";
 import { GatewayError } from "../core/errors.js";
+import { findModelOption } from "./models.js";
 import type { SessionPath } from "../core/session-manager.js";
 import type { GatewayEvent, SessionMeta } from "../core/types.js";
 
@@ -18,6 +19,12 @@ export interface TurnRequest {
   title?: string;
   additionalDirectories?: string[];
   input: string;
+  /**
+   * ACP model id to select before the prompt (`configOptions.model`).
+   * Protocol-agnostic: OpenAI sends its `model` field, A2A sends
+   * `message.metadata.model`. Omitted means "the agent's own default".
+   */
+  model?: string;
   /** Runs after the session is resolved and before the prompt starts. */
   beforePrompt?: (sessionId: string, meta: SessionMeta) => Promise<void>;
 }
@@ -77,6 +84,29 @@ class EventQueue implements AsyncIterable<GatewayEvent> {
   }
 }
 
+/**
+ * Applies a caller-selected model to the (already resolved) session.
+ *
+ * Failing loudly is deliberate: silently ignoring `model` would make the
+ * response claim a model that never ran. This lives here rather than in each
+ * adapter so OpenAI and A2A share one definition of "unsupported" vs
+ * "unknown".
+ */
+async function applyModelOption(ctx: AppContext, sessionId: string, model: string): Promise<void> {
+  const option = findModelOption(ctx.manager.getConfigOptions(sessionId));
+  if (!option) {
+    throw new GatewayError(
+      "MODEL_SWITCH_UNSUPPORTED",
+      "the selected agent does not support model selection",
+      { model },
+    );
+  }
+  if (!option.values.includes(model)) {
+    throw new GatewayError("MODEL_NOT_FOUND", `model '${model}' not found`, { model });
+  }
+  await ctx.manager.setConfigOption(sessionId, option.id, model);
+}
+
 export async function openTurn(ctx: AppContext, req: TurnRequest): Promise<TurnHandle> {
   const { meta, path } = await ctx.manager.resolveForSend({
     sessionId: req.sessionId,
@@ -95,6 +125,7 @@ export async function openTurn(ctx: AppContext, req: TurnRequest): Promise<TurnH
     });
   }
 
+  if (req.model) await applyModelOption(ctx, sessionId, req.model);
   if (req.beforePrompt) await req.beforePrompt(sessionId, meta);
 
   const queue = new EventQueue();

@@ -1,4 +1,5 @@
 import {
+  ArrowClockwise,
   ArrowsInCardinal,
   CaretDown,
   CaretUp,
@@ -29,18 +30,21 @@ import {
   api,
   getAgents,
   getLastTurn,
+  getModels,
   getSessions,
   getSettings,
   getTranscript,
   interruptSession,
   patchSettings,
+  refreshAgentModels,
   resolveApproval,
   type ApprovalMode,
 } from "../api/client";
 import { streamMessage } from "../api/sse";
-import type { AgentInfo, ApprovalOption, GatewayEvent, SessionMeta } from "../types";
+import type { AgentInfo, ApprovalOption, GatewayEvent, ModelInfo, SessionMeta } from "../types";
 import { AgentStatusBadge } from "../components/AgentStatusBadge";
 import { ApprovalModeSelect } from "../components/ApprovalModeSelect";
+import { Picker, type PickerOption } from "../components/Picker";
 import { Splitter } from "../components/Splitter";
 import { LIMITS, defaultSizes, loadSizes, saveSizes, type PaneSizes } from "../lib/layout";
 import {
@@ -231,6 +235,13 @@ export function ApiConsolePage() {
   const [workspace, setWorkspace] = useState("E:\\dev\\my-project");
   const [input, setInput] = useState("总结这个仓库的 README");
   const [decision, setDecision] = useState("allow_once");
+  // Empty means "don't send one": the agent keeps its own default model.
+  const [model, setModel] = useState("");
+  // Models observed from real sessions, per agent. The gateway only reports
+  // what agents advertised, so this list fills in as sessions are opened.
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [modelNote, setModelNote] = useState<string | null>(null);
 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -404,8 +415,14 @@ export function ApiConsolePage() {
   useEffect(() => {
     void (async () => {
       try {
-        const [list, sessions] = await Promise.all([getAgents(), getSessions()]);
+        const [list, sessions, observed] = await Promise.all([
+          getAgents(),
+          getSessions(),
+          // Not fatal: an unobserved agent simply has no model list yet.
+          getModels().catch(() => [] as ModelInfo[]),
+        ]);
         setAgents(list);
+        setModels(observed);
         const ready = list.filter((a) => a.state === "ready");
         setActiveAgents(ready.length);
         setAgentId(ready[0]?.id ?? "");
@@ -417,6 +434,92 @@ export function ApiConsolePage() {
       }
     })();
   }, []);
+
+  // Only models this agent actually advertised are selectable; anything else
+  // would be rejected by the gateway (model_not_found / model_switch_unsupported).
+  const agentModels = useMemo(
+    () => models.filter((item) => item.owned_by === agentId).map((item) => item.id),
+    [models, agentId],
+  );
+
+  // Switching agents can invalidate the choice — fall back to the agent default.
+  useEffect(() => {
+    if (model && !agentModels.includes(model)) setModel("");
+  }, [agentModels, model]);
+
+  // Ready agents first; the rest stay visible but disabled so the list still
+  // answers "what else exists?" without tempting an unusable selection.
+  const agentPickerOptions = useMemo<PickerOption[]>(
+    () =>
+      [...agents]
+        .sort((a, b) => Number(b.state === "ready") - Number(a.state === "ready"))
+        .map((agent) => ({
+          value: agent.id,
+          label: agent.name,
+          description: agent.id,
+          group: agent.state === "ready" ? "可用" : "未就绪",
+          disabled: agent.state !== "ready",
+          badge: STATE_LABEL[agent.state] ?? agent.state,
+          tone: agent.state === "ready" ? ("ok" as const) : ("muted" as const),
+        })),
+    [agents],
+  );
+
+  // `provider/model` ids are split so the provider becomes a quiet group
+  // heading instead of repeating on every row; the trigger keeps the full id.
+  const modelPickerOptions = useMemo<PickerOption[]>(() => {
+    const items: PickerOption[] = [
+      {
+        value: "",
+        label: "默认（Agent 自选）",
+        description: "不下发模型设置，由 Agent 使用自身默认值",
+        triggerLabel: "默认（Agent 自选）",
+        // Chinese text must not inherit the mono stack — see PickerOption.mono.
+        mono: false,
+      },
+    ];
+    for (const id of agentModels) {
+      const slash = id.indexOf("/");
+      const namespaced = slash > 0;
+      items.push({
+        value: id,
+        label: namespaced ? id.slice(slash + 1) : id,
+        group: namespaced ? id.slice(0, slash) : "内置",
+        triggerLabel: id,
+      });
+    }
+    return items;
+  }, [agentModels]);
+
+  useEffect(() => {
+    setModelNote(null);
+  }, [agentId]);
+
+  /**
+   * Manual refresh: the dropdown otherwise only shows what the cache already
+   * knows. The gateway reuses a live session when there is one and only falls
+   * back to spawning a throwaway ACP session.
+   */
+  const refreshModels = async (): Promise<void> => {
+    if (!agentId) return;
+    setRefreshingModels(true);
+    setModelNote(null);
+    try {
+      const result = await refreshAgentModels(agentId);
+      setModels(await getModels());
+      setModelNote(
+        result.models.length > 0
+          ? `已获取 ${result.models.length} 个模型（${
+              result.source === "live" ? "活跃会话" : "ACP 探针"
+            }）`
+          : "该 Agent 未声明模型配置项",
+      );
+    } catch (err) {
+      setModelNote(`获取失败：${(err as Error).message}`);
+    } finally {
+      setRefreshingModels(false);
+    }
+  };
 
   const steps = useMemo<Step[]>(() => {
     const agent = agentId || "<agent>";
@@ -431,13 +534,14 @@ export function ApiConsolePage() {
           agentId: agent,
           sessionId: "<caller-generated-id>",
           agentWorkspace: workspace,
+          ...(model ? { model } : {}),
           messages: [{ role: "user", content: input || "<text>" }],
           stream: true,
         },
         null,
         2,
       ),
-      note: "标准 OpenAI 接口：model 保持原义（选模型），扩展字段 agentId 选 Agent、sessionId 续接会话、agentWorkspace 指定工作区。stream=false 时返回标准 chat.completion 对象。",
+      note: "标准 OpenAI 接口：model 保持原义（选模型，不传则用 Agent 自身默认），扩展字段 agentId 选 Agent、sessionId 续接会话、agentWorkspace 指定工作区。stream=false 时返回标准 chat.completion 对象。",
       response: `200  text/event-stream
 X-Agent-Session-Id: …
 X-Agent-Session-Path: created
@@ -468,14 +572,14 @@ data: [DONE]`,
               messageId: "m-1",
               role: "user",
               parts: [{ kind: "text", text: input || "<text>" }],
-              metadata: { workspace },
+              metadata: { workspace, ...(model ? { model } : {}) },
             },
           },
         },
         null,
         2,
       ),
-      note: "A2A 端点。需要审批时任务停在 TASK_STATE_INPUT_REQUIRED，用同一 taskId 回发 approval_response 续跑；流式用 message/stream。",
+      note: "A2A 端点。选模型走 metadata.model（A2A 标准无模型字段，不传则用 Agent 自身默认）。需要审批时任务停在 TASK_STATE_INPUT_REQUIRED，用同一 taskId 回发 approval_response 续跑；流式用 message/stream。",
       response: `200
 { "jsonrpc": "2.0", "id": "1",
   "result": {
@@ -636,7 +740,7 @@ data: [DONE]`,
     return protocol === "openai"
       ? [messageStep, approvalStep, interruptStep, configStep, transcriptStep, deleteStep]
       : [a2aSend, a2aGet, a2aList, a2aCancel, approvalStep, configStep, transcriptStep, deleteStep];
-  }, [protocol, agentId, workspace, input, decision]);
+  }, [protocol, agentId, workspace, input, decision, model]);
 
   const [activeStep, setActiveStep] = useState("message");
   const step = steps.find((s) => s.id === activeStep) ?? steps[0]!;
@@ -703,9 +807,12 @@ data: [DONE]`,
     // Keep the console as a running ledger: don't clear it per turn — append a
     // turn header so consecutive runs scroll instead of wiping context.
     const inputSummary = (input || "<空>").replace(/\s+/g, " ").trim();
-    const turnLabel = adoptedRef.current
-      ? `▶ 执行  [续接 ${callerSessionIdLabel(sessionIdRef.current)}]  ${inputSummary.slice(0, 60)}`
-      : `▶ 执行  [新会话]  ${inputSummary.slice(0, 60)}`;
+    const modelLabel = model ? `model=${model}` : "model=默认";
+    const turnLabel = `${
+      adoptedRef.current
+        ? `▶ 执行  [续接 ${callerSessionIdLabel(sessionIdRef.current)}]`
+        : "▶ 执行  [新会话]"
+    }  ${inputSummary.slice(0, 60)}  ·  ${modelLabel}`;
     setLog((prev) => {
       const next = prev.length > 0 ? [...prev, ""] : prev;
       next.push(turnLabel);
@@ -752,7 +859,11 @@ data: [DONE]`,
             body: JSON.stringify(payload),
           });
 
-        push(`POST /agents/${agentId}/a2a  message/send  contextId=${callerSessionId}`);
+        push(
+          `POST /agents/${agentId}/a2a  message/send  contextId=${callerSessionId}${
+            model ? `  metadata.model=${model}` : ""
+          }`,
+        );
         setSessionId(callerSessionId);
         const a2aStartedAt = performance.now();
 
@@ -767,7 +878,7 @@ data: [DONE]`,
               role: "user",
               contextId: callerSessionId,
               parts: [{ kind: "text", text: input || "hello" }],
-              metadata: { workspace },
+              metadata: { workspace, ...(model ? { model } : {}) },
             },
           },
         });
@@ -818,7 +929,9 @@ data: [DONE]`,
           frames: [],
         });
       } else {
-        push(`POST /v1/chat/completions  sessionId=${callerSessionId}`);
+        push(
+          `POST /v1/chat/completions  sessionId=${callerSessionId}${model ? `  model=${model}` : ""}`,
+        );
         setSessionId(callerSessionId);
 
         push(`SSE 读取中…`);
@@ -827,6 +940,7 @@ data: [DONE]`,
           sessionId: callerSessionId,
           agent: agentId,
           workspace,
+          model: model || undefined,
           input,
           // Adopted sessions (载入上次会话 / previous run) have a transcript to
           // probe; a freshly generated id has none — skip the guaranteed-404.
@@ -871,6 +985,13 @@ data: [DONE]`,
       setError((err as Error).message);
     } finally {
       setRunning(false);
+      // A new session is what makes an agent reveal its model list, so the
+      // selector would otherwise stay empty until a page reload.
+      void getModels()
+        .then(setModels)
+        .catch(() => {
+          /* keep the previous list */
+        });
     }
   };
 
@@ -1185,20 +1306,59 @@ data: [DONE]`,
 
             {(step.id === "message" || step.id === "a2a") && (
               <div className="builder-fields">
-                <label className="field">
-                  <span className="field-label">{protocol === "openai" ? "agentId" : "agent（路径参数）"}</span>
-                  <select
+                <div className="field">
+                  <span className="field-label">
+                    {protocol === "openai" ? "agentId" : "agent（路径参数）"}
+                  </span>
+                  <Picker
                     value={agentId}
-                    onChange={(e) => setAgentId(e.target.value)}
-                    aria-label="选择 Agent"
-                  >
-                    {agents.map((a) => (
-                      <option key={a.id} value={a.id} disabled={a.state !== "ready"}>
-                        {a.name} · {a.state}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={agentPickerOptions}
+                    onChange={setAgentId}
+                    ariaLabel="选择 Agent"
+                    searchPlaceholder="搜索 Agent 名称或 id…"
+                    emptyLabel="没有匹配的 Agent"
+                  />
+                </div>
+                <div className="field">
+                  <div className="field-head">
+                    <span className="field-label">
+                      {protocol === "openai" ? "model" : "metadata.model"}
+                    </span>
+                    <button
+                      type="button"
+                      className="field-action"
+                      onClick={() => void refreshModels()}
+                      disabled={!agentId || refreshingModels}
+                      title="重新读取该 Agent 当前声明的模型：优先复用活跃会话，否则启动一次临时 ACP 会话"
+                    >
+                      <ArrowClockwise
+                        size={13}
+                        className={refreshingModels ? "spin" : ""}
+                        aria-hidden="true"
+                      />
+                      {refreshingModels ? "获取中…" : "获取模型"}
+                    </button>
+                  </div>
+                  <Picker
+                    value={model}
+                    options={modelPickerOptions}
+                    onChange={setModel}
+                    ariaLabel="选择模型"
+                    searchPlaceholder="搜索模型…"
+                    emptyLabel="没有匹配的模型"
+                    mono
+                    searchable={modelPickerOptions.length >= 8}
+                  />
+                  {modelNote ? (
+                    <small className="field-hint">{modelNote}</small>
+                  ) : (
+                    agentModels.length === 0 && (
+                      <small className="field-hint">
+                        缓存中没有该 Agent 的模型清单，可点「获取模型」实时探测。
+                      </small>
+                    )
+                  )}
+                </div>
                 <label className="field">
                   <span className="field-label">
                     {protocol === "openai" ? "agentWorkspace" : "metadata.workspace"}

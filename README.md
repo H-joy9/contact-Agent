@@ -116,6 +116,7 @@ Base URL：`http://127.0.0.1:8787`
 | `GET /v1/sessions/{id}/transcript` | 历史事件（回放/审计） |
 | `GET /v1/sessions/{id}/events` | 实时订阅（旁听已有会话 / Last-Event-ID 重连） |
 | `GET/POST /v1/sessions/{id}/config` | 会话配置（模型 / 模式 / 推理力度） |
+| `POST /v1/agents/{id}/models/refresh` | 重新读取该 Agent 的模型清单（优先复用活跃会话，否则起一次临时 ACP 会话） |
 | `GET /v1/sessions/{id}/approvals` | 查询未决审批 |
 | `DELETE /v1/sessions/{id}` | 销毁会话（杀 Agent 进程树） |
 
@@ -169,11 +170,27 @@ curl -s -X POST http://127.0.0.1:8787/agents/mock/a2a \
 - 用同一 `taskId` 回发 `message/send`，`parts` 带
   `{"kind":"data","data":{"type":"approval_response","approvalId":"…","optionId":"allow_once"}}` 即可续跑；
 - 流式用 `message/stream`；取消用 `tasks/cancel`；恢复订阅用 `tasks/resubscribe`；
-  任务列表用 `tasks/list`（可按 `contextId` 过滤 + 分页）。
+  任务列表用 `tasks/list`（可按 `contextId` 过滤 + 分页）；
+- 选模型用 `message.metadata.model`（A2A 标准没有模型字段，模型是 Agent 内部实现细节）。
+  省略则用 Agent 自身默认；未知模型返回 JSON-RPC `-32602`，`data.code = MODEL_NOT_FOUND`。
 
 **扩展声明**：Agent Card 的 `capabilities.extensions` 声明了审批约定
 （`urn:agent-gateway:ext:approval:v1`），客户端可用 `A2A-Extensions` 请求头协商，
 服务端在响应头回显已接受的扩展。未知扩展 URI 会返回 `-32004`。
+
+### 模型选择（两种协议共用）
+
+模型是 **ACP Agent 会话的属性**，网关不预置任何模型：
+
+- 不传（OpenAI 省略 `model` / 传 `"default"`，或 A2A 不带 `metadata.model`）→ 网关不下发任何设置，
+  Agent 用它自己的默认（claude-acp 的 `default` 项、codex-acp 的 `~/.codex/config.toml`、qoder 的 `auto` …）；
+- 传具体值 → `session/set_config_option`，对该会话后续所有 turn 生效，直到再次切换；
+- Agent 没有 `category: "model"` 配置项 → 400 `model_switch_unsupported`；
+  值不在它声明的清单里 → 404 `model_not_found`；
+- 会话恢复（`session/load`）会带回 `configOptions`，所以 resumed 会话上选模型同样有效；
+- `GET /v1/models` 是**已观测**清单（来自真实会话并落盘 `models.json`），不是可配置项；
+  默认只读缓存，控制台的「获取模型」按钮（或 `POST /v1/agents/{id}/models/refresh`）才会实时探测。
+  真实会话建立/恢复、安装后的 ACP 探针、`GET /v1/agents?deep=true` 都会把当次观察写回该缓存。
 
 ### 会话解析（两种协议共用）
 

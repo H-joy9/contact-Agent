@@ -6,6 +6,12 @@ export interface ModelEntry {
   ownedBy: string;
 }
 
+/** The ACP `configOptions` entry that carries model selection, if any. */
+export interface ModelOption {
+  id: string;
+  values: string[];
+}
+
 interface Persisted {
   [agentId: string]: string[];
 }
@@ -35,6 +41,25 @@ export function modelIdsOf(configOptions: unknown): string[] {
     for (const item of asOptions(record.options)) ids.push(item.value);
   }
   return [...new Set(ids)];
+}
+
+/**
+ * Locates the select option a caller can set to pick a model.
+ *
+ * ACP agents advertise this as an entry with `category: "model"` (older
+ * adapters only set `id: "model"`), so both shapes are accepted.
+ */
+export function findModelOption(configOptions: Record<string, unknown>[]): ModelOption | null {
+  for (const option of configOptions) {
+    if (!option || typeof option !== "object") continue;
+    const record = option as { id?: unknown; category?: unknown; options?: unknown };
+    if (record.category !== "model" && record.id !== "model") continue;
+    return {
+      id: String(record.id ?? "model"),
+      values: asOptions(record.options).map((item) => item.value),
+    };
+  }
+  return null;
 }
 
 /**
@@ -82,6 +107,28 @@ export class ModelRegistry {
     const ids = modelIdsOf(configOptions);
     if (ids.length === 0) return;
     const existing = this.byAgent.get(agentId);
+    const next = new Set(ids);
+    if (existing && existing.size === next.size && [...next].every((id) => existing.has(id))) return;
+    this.byAgent.set(agentId, next);
+    this.flush();
+  }
+
+  /**
+   * Replaces an agent's model list with exactly what was just observed.
+   *
+   * Unlike `record` (which never erases, because a single session may report
+   * nothing), this backs an explicit refresh: the caller asked for the truth,
+   * so an empty answer must clear the stale cache rather than keep it.
+   */
+  refresh(agentId: string, configOptions: unknown): void {
+    const ids = modelIdsOf(configOptions);
+    const existing = this.byAgent.get(agentId);
+    if (ids.length === 0) {
+      if (!existing) return;
+      this.byAgent.delete(agentId);
+      this.flush();
+      return;
+    }
     const next = new Set(ids);
     if (existing && existing.size === next.size && [...next].every((id) => existing.has(id))) return;
     this.byAgent.set(agentId, next);

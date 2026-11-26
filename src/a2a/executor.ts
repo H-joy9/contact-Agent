@@ -305,6 +305,13 @@ export class A2AExecutor {
       throw new A2AError(JSON_RPC_ERRORS.invalidParams, "message must contain a text part");
     }
 
+    // A2A has no standard model field — the model is an agent-internal detail.
+    // Callers select one through the documented gateway extension
+    // `message.metadata.model`; absent means "the agent's own default".
+    const metadata = (message.metadata ?? {}) as Record<string, unknown>;
+    const requestedModel =
+      typeof metadata.model === "string" && metadata.model.trim() ? metadata.model.trim() : undefined;
+
     const contextId =
       typeof message.contextId === "string" && message.contextId.trim()
         ? message.contextId.trim()
@@ -327,6 +334,7 @@ export class A2AExecutor {
         workspace: known ? undefined : this.workspaceFor(agentId, message),
         title: `A2A · ${agentId}`,
         input,
+        model: requestedModel,
       });
     } catch (err) {
       this.store.update(taskId, {

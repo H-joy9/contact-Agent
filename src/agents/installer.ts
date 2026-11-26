@@ -90,7 +90,16 @@ export function resolveInstallSpec(agentId: string): InstallSpec | null {
 export function startInstall(
   agentId: string,
   spec: InstallSpec,
-  opts: { dataRoot?: string } = {},
+  opts: {
+    dataRoot?: string;
+    /**
+     * Called with the freshly installed agent's `configOptions`. The install
+     * probe is the first time a new version introduces itself, so this is the
+     * natural moment to refresh its model list — otherwise the cache would
+     * keep showing the previous version's models until the next session.
+     */
+    onProbe?: (agentId: string, configOptions: Record<string, unknown>[]) => void;
+  } = {},
 ): InstallJob {
   const existing = jobs.get(agentId);
   if (existing && existing.state === "running") return existing;
@@ -122,7 +131,10 @@ export function startInstall(
           });
           const probe = await probeAgent(launch, 30_000);
           job.probe = { ok: probe.ok, error: probe.error };
-          if (probe.ok) markProbedOk(agentId);
+          if (probe.ok) {
+            markProbedOk(agentId);
+            opts.onProbe?.(agentId, probe.configOptions ?? []);
+          }
         } else {
           job.probe = { ok: false, error: "agent disappeared from catalog" };
         }

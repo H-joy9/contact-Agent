@@ -389,6 +389,63 @@ describe("OpenAI-compatible surface", () => {
     }
   });
 
+  it("keeps model selection working after resuming a closed session", async () => {
+    // Regression: session/load returns configOptions exactly like session/new.
+    // Dropping them made the gateway report model_switch_unsupported for any
+    // resume, even on agents that had just accepted a model switch.
+    const sessionId = "oai-model-resume-01";
+    try {
+      const first = await chat({
+        agentId: "mock",
+        sessionId,
+        agentWorkspace: workspace,
+        messages: [{ role: "user", content: "first" }],
+        agentApproval: "allow_once",
+      });
+      assert.equal(first.status, 200);
+      await closeSession(sessionId);
+
+      const resumed = await chat({
+        sessionId,
+        model: "mock-pro",
+        messages: [{ role: "user", content: "after resume" }],
+        agentApproval: "allow_once",
+      });
+      assert.equal(resumed.status, 200);
+      assert.equal(resumed.headers.get("x-agent-session-path"), "resumed");
+
+      const cfg = await call<{ configOptions: { id: string; currentValue: string }[] }>(
+        `/v1/sessions/${sessionId}/config`,
+      );
+      const model = cfg.body.configOptions.find((option) => option.id === "model");
+      assert.equal(model?.currentValue, "mock-pro");
+    } finally {
+      await closeSession(sessionId);
+    }
+  });
+
+  it("keeps the default model when the caller omits it", async () => {
+    const sessionId = "oai-model-default-1";
+    try {
+      const { status } = await chat({
+        agentId: "mock",
+        sessionId,
+        agentWorkspace: workspace,
+        messages: [{ role: "user", content: "default model" }],
+        agentApproval: "allow_once",
+      });
+      assert.equal(status, 200);
+
+      const cfg = await call<{ configOptions: { id: string; currentValue: string }[] }>(
+        `/v1/sessions/${sessionId}/config`,
+      );
+      const model = cfg.body.configOptions.find((option) => option.id === "model");
+      assert.equal(model?.currentValue, "mock-fast");
+    } finally {
+      await closeSession(sessionId);
+    }
+  });
+
   it("lists observed models at GET /v1/models", async () => {
     const { status, body } = await call<{ object: string; data: { id: string; owned_by: string }[] }>(
       "/v1/models",
@@ -648,6 +705,45 @@ describe("A2A surface", () => {
     await closeSession(String(task.contextId));
   });
 
+  it("applies message.metadata.model through the session config", async () => {
+    const contextId = "a2a-model-0001";
+    try {
+      const { status, body } = await rpc("mock", "message/send", {
+        message: {
+          ...userMessage("pick a model", { workspace, model: "mock-pro" }),
+          contextId,
+        },
+      });
+      assert.equal(status, 200);
+      assert.ok(body.result, `unexpected response: ${JSON.stringify(body)}`);
+
+      const cfg = await call<{ configOptions: { id: string; currentValue: string }[] }>(
+        `/v1/sessions/${contextId}/config`,
+      );
+      const model = cfg.body.configOptions.find((option) => option.id === "model");
+      assert.equal(model?.currentValue, "mock-pro");
+    } finally {
+      await closeSession(contextId);
+    }
+  });
+
+  it("rejects an unknown message.metadata.model", async () => {
+    const contextId = "a2a-model-bad-01";
+    try {
+      const { status, body } = await rpc("mock", "message/send", {
+        message: {
+          ...userMessage("pick a bad model", { workspace, model: "gpt-4o" }),
+          contextId,
+        },
+      });
+      assert.equal(status, 200);
+      assert.equal(body.error.code, -32602);
+      assert.match(String(body.error.message), /gpt-4o.*not found/);
+    } finally {
+      await closeSession(contextId);
+    }
+  });
+
   it("returns a JSON-RPC error for an unknown task", async () => {
     const { status, body } = await rpc("mock", "tasks/get", { id: "task-missing" });
     assert.equal(status, 200);
@@ -664,5 +760,58 @@ describe("A2A surface", () => {
       message: userMessage("hi", { workspace }),
     });
     assert.equal(body.error.code, -32602);
+  });
+});
+
+describe("Model discovery", () => {
+  interface RefreshResult {
+    agentId: string;
+    models: string[];
+    source: "live" | "probe";
+  }
+
+  const refresh = (agentId: string): Promise<CallResult<RefreshResult>> =>
+    call<RefreshResult>(`/v1/agents/${agentId}/models/refresh`, { method: "POST" });
+
+  it("refreshes an agent's model list through a throwaway ACP session", async () => {
+    // Make "nothing live" deterministic: any leftover session would make the
+    // endpoint take the (cheaper) live path instead of probing.
+    for (const id of ctx.manager.liveIds()) await closeSession(id);
+
+    const { status, body } = await refresh("mock");
+    assert.equal(status, 200);
+    assert.equal(body.agentId, "mock");
+    assert.deepEqual([...body.models].sort(), ["mock-fast", "mock-pro"]);
+    // Nothing was live when this ran, so a real session/new produced the list.
+    assert.equal(body.source, "probe");
+
+    const listed = await call<{ data: { id: string; owned_by: string }[] }>("/v1/models");
+    assert.ok(listed.body.data.some((model) => model.id === "mock-pro" && model.owned_by === "mock"));
+  });
+
+  it("reuses a live session instead of spawning another agent", async () => {
+    const sessionId = "model-live-0001";
+    try {
+      await chat({
+        agentId: "mock",
+        sessionId,
+        agentWorkspace: workspace,
+        messages: [{ role: "user", content: "hold a session open" }],
+        agentApproval: "allow_once",
+      });
+
+      const { status, body } = await refresh("mock");
+      assert.equal(status, 200);
+      assert.equal(body.source, "live");
+      assert.ok(body.models.includes("mock-pro"), `models: ${body.models.join(",")}`);
+    } finally {
+      await closeSession(sessionId);
+    }
+  });
+
+  it("rejects an unknown agent", async () => {
+    const { status, body } = await refresh("does-not-exist");
+    assert.equal(status, 404);
+    assert.equal((body as Record<string, any>).error.code, "AGENT_NOT_FOUND");
   });
 });

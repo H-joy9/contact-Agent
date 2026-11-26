@@ -43,6 +43,8 @@ export interface SendMessageOptions {
   /** Required only when the sessionId is unknown to the gateway (creation). */
   agent?: string;
   workspace?: string;
+  /** ACP model id; omitted leaves the agent's own default in place. */
+  model?: string;
   /**
    * Resume the control-plane event feed after this sequence number.
    * Defaults to the session's latest persisted seq (probed before the POST):
@@ -104,6 +106,7 @@ export async function streamMessage(opts: SendMessageOptions): Promise<StreamRes
       agentApproval: "ask",
       ...(opts.agent ? { agentId: opts.agent } : {}),
       ...(opts.workspace ? { agentWorkspace: opts.workspace } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
     }),
     signal: opts.signal,
   });

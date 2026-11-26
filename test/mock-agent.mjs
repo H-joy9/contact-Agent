@@ -9,6 +9,24 @@ const fail = (id, code, message) => out({ jsonrpc: "2.0", id, error: { code, mes
 
 let nextRequestId = 1000;
 let sessionId = SESSION_ID;
+let currentModel = "mock-fast";
+
+/** Mirrors a real ACP agent: configOptions describe the live session state. */
+function modelConfig() {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: currentModel,
+      options: [
+        { value: "mock-fast", name: "Mock Fast", description: "fastest" },
+        { value: "mock-pro", name: "Mock Pro", description: "most capable" },
+      ],
+    },
+  ];
+}
 const pendingPermissions = new Map(); // requestId -> resolve
 const activePrompts = new Map(); // sessionId -> { requestId, permissionId, cancelled }
 
@@ -166,40 +184,15 @@ rl.on("line", (line) => {
             { id: "plan", name: "Plan" },
           ],
         },
-        configOptions: [
-          {
-            id: "model",
-            name: "Model",
-            category: "model",
-            type: "select",
-            currentValue: "mock-fast",
-            options: [
-              { value: "mock-fast", name: "Mock Fast", description: "fastest" },
-              { value: "mock-pro", name: "Mock Pro", description: "most capable" },
-            ],
-          },
-        ],
+        configOptions: modelConfig(),
       });
       return;
 
     case "session/set_config_option": {
       const { configId, value } = message.params ?? {};
       if (configId === "model") {
-        respond(message.id, {
-          configOptions: [
-            {
-              id: "model",
-              name: "Model",
-              category: "model",
-              type: "select",
-              currentValue: value,
-              options: [
-                { value: "mock-fast", name: "Mock Fast", description: "fastest" },
-                { value: "mock-pro", name: "Mock Pro", description: "most capable" },
-              ],
-            },
-          ],
-        });
+        currentModel = String(value);
+        respond(message.id, { configOptions: modelConfig() });
       } else {
         fail(message.id, -32602, `unknown configId: ${configId}`);
       }
@@ -208,7 +201,9 @@ rl.on("line", (line) => {
 
     case "session/load":
       sessionId = message.params?.sessionId ?? SESSION_ID;
-      respond(message.id, {});
+      // session/load returns the session's config too (ACP LoadSessionResponse);
+      // the gateway relies on it to keep `model` working after a resume.
+      respond(message.id, { configOptions: modelConfig() });
       return;
 
     case "session/prompt": {

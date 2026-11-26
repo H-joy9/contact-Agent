@@ -425,6 +425,19 @@ export class SessionManager {
     return live.configOptions;
   }
 
+  /**
+   * Config options of any live session for this agent, if one exists.
+   *
+   * A live session is the freshest possible source of truth — and reading it
+   * costs nothing, whereas probing spawns a second agent process.
+   */
+  liveConfigOptionsOf(agentId: string): Record<string, unknown>[] | null {
+    for (const live of this.live.values()) {
+      if (live.meta.agentId === agentId) return live.configOptions;
+    }
+    return null;
+  }
+
   async setConfigOption(
     sessionId: string,
     configId: string,

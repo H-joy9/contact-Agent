@@ -216,12 +216,16 @@ export class AcpHost {
   async loadSession(sessionId: string, cwd: string): Promise<void> {
     if (!this.conn) throw new GatewayError("SESSION_DEAD", "agent connection is not open");
     try {
-      await this.conn.agent.request(methods.agent.session.load, {
+      const response = (await this.conn.agent.request(methods.agent.session.load, {
         sessionId,
         cwd,
         mcpServers: [],
-      } as never);
+      } as never)) as { configOptions?: Record<string, unknown>[] | null } | null | undefined;
       this.sessionId = sessionId;
+      // A resumed session brings its own config back, exactly like session/new.
+      // Dropping it made the gateway believe the agent had no model option, so
+      // every `model` on a resumed session failed with model_switch_unsupported.
+      this.configOptions = response?.configOptions ?? [];
     } catch (err) {
       throw new GatewayError("NOT_IMPLEMENTED", `session/load failed: ${(err as Error).message}`, {
         stage: "session-load",
@@ -291,6 +295,8 @@ export async function probeAgent(
 ): Promise<{
   ok: boolean;
   capabilities?: Record<string, unknown>;
+  /** `configOptions` reported by session/new — the model list lives here. */
+  configOptions?: Record<string, unknown>[];
   error?: string;
   stderrTail?: string[];
 }> {
@@ -317,16 +323,20 @@ export async function probeAgent(
       "probe initialize timeout",
     )) as { agentCapabilities?: Record<string, unknown> };
 
-    await withTimeout(
+    const session = (await withTimeout(
       conn.agent.request(methods.agent.session.new, {
         cwd: process.cwd(),
         mcpServers: [],
       } as never),
       timeoutMs,
       "probe session/new timeout",
-    );
+    )) as { configOptions?: Record<string, unknown>[] } | null | undefined;
 
-    return { ok: true, capabilities: init.agentCapabilities ?? {} };
+    return {
+      ok: true,
+      capabilities: init.agentCapabilities ?? {},
+      configOptions: session?.configOptions ?? [],
+    };
   } catch (err) {
     return { ok: false, error: (err as Error).message, stderrTail: spawned.stderrTail() };
   } finally {
