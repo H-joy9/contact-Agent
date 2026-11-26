@@ -23,7 +23,7 @@ import {
   Warning,
   Wrench,
 } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   getAgents,
@@ -116,6 +116,67 @@ function aggregateCompletion(
   };
 }
 
+/**
+ * Rebuilds the console ledger from persisted events, in the same vocabulary
+ * the live run uses (`▸` delta segments, tool_call / permission lines).
+ * Used when loading a session so the console shows the full history instead
+ * of a lossy summary.
+ */
+function buildReplayLog(events: GatewayEvent[], opts: { truncated: boolean }): string[] {
+  const lines: string[] = [];
+  let turnNo = 0;
+  let segment = ""; // accumulated assistant text of the current run
+  const flush = () => {
+    if (segment) lines.push(`▸ ${segment}`);
+    segment = "";
+  };
+
+  for (const e of events) {
+    if (e.type === "turn_started") {
+      flush();
+      turnNo += 1;
+      const prompt = typeof e.data?.input === "string" ? e.data.input : "";
+      lines.push("");
+      lines.push(`⏮ 第 ${turnNo} 轮${prompt ? `  ${prompt}` : ""}`);
+      continue;
+    }
+    if (e.type === "message_delta") {
+      segment += String(e.data?.text ?? "");
+      continue;
+    }
+    if (e.type === "tool_call") {
+      flush();
+      lines.push(`tool_call  ${String(e.data?.title ?? "")}`);
+      continue;
+    }
+    if (e.type === "permission_request") {
+      flush();
+      const toolCall = e.data?.toolCall as { title?: unknown } | undefined;
+      lines.push(`permission_request  ${String(toolCall?.title ?? "")}`);
+      continue;
+    }
+    if (e.type === "permission_resolved") {
+      flush();
+      const decision = String(e.data?.decision ?? "");
+      lines.push(`204 审批已提交（${decision}）`);
+      continue;
+    }
+    if (e.type === "turn_finished") {
+      flush();
+      lines.push(`turn_finished  stopReason=${String(e.data?.stopReason ?? "")}`);
+      continue;
+    }
+    // usage / tool_call_update / error are intentionally not part of the live
+    // console vocabulary; replay stays faithful to what the user saw.
+  }
+  flush();
+
+  if (opts.truncated) {
+    lines.unshift("…（更早的事件已省略，仅显示最近的记录）");
+  }
+  return lines;
+}
+
 type Step = {
   id: string;
   label: string;
@@ -150,6 +211,14 @@ const METHOD_COLOR: Record<string, string> = {
   DELETE: "del",
 };
 
+/** Console ledger cap: enough history to review, without unbounded growth. */
+const MAX_LOG_LINES = 500;
+
+/** Short console label for a session id. */
+function callerSessionIdLabel(id: string | null): string {
+  return id ? id.slice(0, 18) : "—";
+}
+
 export function ApiConsolePage() {
   const [protocol, setProtocol] = useState<"openai" | "a2a">("openai");
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -176,6 +245,12 @@ export function ApiConsolePage() {
   const [loadingSession, setLoadingSession] = useState(false);
   // User-defined ordering of the agent list (pin / move up / move down).
   const [order, setOrder] = useState<OrderMap>(() => loadOrder());
+  // Auto-scroll the console ledger to the newest line on every append.
+  const consoleBodyRef = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    const el = consoleBodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [log]);
 
   useEffect(() => {
     saveSizes(sizes);
@@ -212,120 +287,19 @@ export function ApiConsolePage() {
     };
   }, [agentId, runningSessions]);
 
-  /**
-   * Console outline for a session, rebuilt fresh: one compact row per earlier
-   * turn (assistant reply stands in for the turn), then the final turn
-   * expanded. Reasoning and assistant deltas keep SEPARATE buffers — a shared
-   * buffer would mislabel reasoning text as assistant (and vice versa).
-   */
-  const refreshOutline = async (sessionId: string): Promise<void> => {
-    const [{ events: turn, turnCount }, prior] = await Promise.all([
-      getLastTurn(sessionId),
-      // A short tail for the "earlier turns" outline rows (best effort).
-      getTranscript(sessionId, { limit: 600, tail: true }).catch(() => []),
-    ]);
-
-    const summarizeTurn = (list: GatewayEvent[]): string | null => {
-      let assistant = "";
-      let reasoning = "";
-      const tools: string[] = [];
-      for (const e of list) {
-        const text = typeof e.data?.text === "string" ? e.data.text : "";
-        if (e.type === "message_delta") assistant += text;
-        else if (e.type === "thought_delta") reasoning += text;
-        else if (e.type === "tool_call") {
-          const title = String(e.data?.title ?? "");
-          if (title) tools.push(title);
-        }
-      }
-      const toolPart =
-        tools.length > 0 ? `（工具 ${tools.length} 个: ${tools[0]}${tools.length > 1 ? " 等" : ""}）` : "";
-      const reply = assistant.replace(/\s+/g, " ").trim();
-      const thought = reasoning.replace(/\s+/g, " ").trim();
-      if (!reply && !thought && tools.length === 0) return null;
-      const body =
-        reply || (thought ? `（仅推理）${thought.slice(0, 50)}…` : "（无文本输出）");
-      return `${body.slice(0, 60)}${body.length > 60 ? "…" : ""}${toolPart}`;
-    };
-
-    // Split the prior-tail into turns for one-row-each summaries.
-    const priorTurns: GatewayEvent[][] = [];
-    let current: GatewayEvent[] = [];
-    for (const e of prior) {
-      if (e.type === "turn_started" && current.length > 0) {
-        priorTurns.push(current);
-        current = [e];
-      } else {
-        current.push(e);
-      }
-    }
-    if (current.length > 0) priorTurns.push(current);
-    // The tail may end inside the final turn — drop that partial chunk.
-    const earlier = priorTurns.slice(0, -1);
-    const shownEarlier = earlier.slice(-5);
-
-    const outline: string[] = [];
-    if (turnCount > 1) {
-      outline.push(`── 之前 ${turnCount - 1} 轮（摘要）──`);
-      for (const list of shownEarlier) {
-        const row = summarizeTurn(list);
-        if (row) outline.push(`  · ${row}`);
-      }
-      if (turnCount - 1 > shownEarlier.length) {
-        outline.push(`  …（更早的 ${turnCount - 1 - shownEarlier.length} 轮省略）`);
-      }
-    }
-    outline.push(`── 最后一轮 ──`);
-    const buffers = { assistant: "", reasoning: "" };
-    const flushDeltas = () => {
-      for (const kind of ["reasoning", "assistant"] as const) {
-        const compact = buffers[kind].replace(/\s+/g, " ").trim();
-        if (compact) {
-          outline.push(`${kind.padEnd(12)} ▸ ${compact.slice(0, 100)}${compact.length > 100 ? "…" : ""}`);
-        }
-        buffers[kind] = "";
-      }
-    };
-    for (const e of turn) {
-      const text = typeof e.data?.text === "string" ? e.data.text : "";
-      if (e.type === "message_delta") {
-        buffers.assistant += text;
-        continue;
-      }
-      if (e.type === "thought_delta") {
-        buffers.reasoning += text;
-        continue;
-      }
-      flushDeltas();
-      if (e.type === "tool_call" || e.type === "tool_call_update") {
-        const title = String(e.data?.title ?? "");
-        if (title) outline.push(`${e.type.padEnd(12)} ${title}`);
-      } else if (e.type === "permission_request") {
-        const toolCall = e.data?.toolCall as { title?: unknown } | undefined;
-        outline.push(`approval       ${String(toolCall?.title ?? "待确认")}`);
-      } else if (e.type === "turn_finished") {
-        outline.push(`── stop: ${String(e.data?.stopReason ?? "")} ──`);
-      }
-    }
-    flushDeltas();
-
-    setLog([
-      `↩ 会话 ${sessionId}（agent=${lastSession?.agentId ?? "—"}，共 ${turnCount} 轮，最后一轮 ${turn.length} 事件）`,
-      ...outline,
-      `↩ 载入完成。直接点「执行」即可在此会话上继续对话。`,
-    ]);
-  };
-
-  // Load the last session for the current agent: adopt its id and rebuild the
-  // final turn's full response into the response pane (no request replay).
+  // Load the last session for the current agent: adopt its id, replay the
+  // persisted console ledger, and rebuild the final turn's response.
   const loadLastSession = async () => {
     if (!lastSession || loadingSession || running) return;
     setLoadingSession(true);
     setError(null);
     try {
-      // Server-side turn slicing: robust even when the final turn alone
-      // exceeds any fixed event window.
-      const { events: turn } = await getLastTurn(lastSession.id);
+      // Two views of the same transcript: the final turn (for the response
+      // pane) and a recent window (for the full console replay).
+      const [{ events: turn }, history] = await Promise.all([
+        getLastTurn(lastSession.id),
+        getTranscript(lastSession.id, { limit: 2000, tail: true }),
+      ]);
       setSessionId(lastSession.id);
       adoptedRef.current = true; // next「执行」continues on this transcript
       setApprovalId(null);
@@ -360,7 +334,15 @@ export function ApiConsolePage() {
         }
       }
 
-      await refreshOutline(lastSession.id);
+      // Console: full replay of the persisted events, same vocabulary as the
+      // live run. Truncation (windowed tail) is called out explicitly.
+      const truncated = history.length > 0 && (history[0]?.seq ?? 1) > 1;
+      const replay = buildReplayLog(history, { truncated });
+      setLog([
+        `↩ 载入历史 ${lastSession.id}（agent=${lastSession.agentId}，${history.length} 条事件）`,
+        ...replay,
+        `↩ 载入完成。直接点「执行」即可在此会话上继续对话。`,
+      ]);
 
       setLastResponse({
         protocol: "openai",
@@ -687,24 +669,41 @@ data: [DONE]`,
   const runFlow = async () => {
     setRunning(true);
     setError(null);
-    setLog([]);
     setSessionId(null);
     setApprovalId(null);
     // A run that starts without an adopted session creates a fresh one.
     adoptedRef.current = Boolean(sessionIdRef.current);
     if (!sessionIdRef.current) sessionIdRef.current = null;
+    // Keep the console as a running ledger: don't clear it per turn — append a
+    // turn header so consecutive runs scroll instead of wiping context.
+    const inputSummary = (input || "<空>").replace(/\s+/g, " ").trim();
+    const turnLabel = adoptedRef.current
+      ? `▶ 执行  [续接 ${callerSessionIdLabel(sessionIdRef.current)}]  ${inputSummary.slice(0, 60)}`
+      : `▶ 执行  [新会话]  ${inputSummary.slice(0, 60)}`;
+    setLog((prev) => {
+      const next = prev.length > 0 ? [...prev, ""] : prev;
+      next.push(turnLabel);
+      // Cap the ledger: keep the most recent lines.
+      return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next;
+    });
     // Text deltas arrive one token/phrase at a time; appending them keeps a reply
     // readable instead of printing one fragment per line.
     let openSegment = false;
     const push = (line: string) => {
       openSegment = false;
-      setLog((prev) => [...prev, line]);
+      setLog((prev) => {
+        const next = [...prev, line];
+        return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next;
+      });
     };
     const appendDelta = (text: string) => {
       if (!text) return;
       if (!openSegment) {
         openSegment = true;
-        setLog((prev) => [...prev, `▸ ${text}`]);
+        setLog((prev) => {
+          const next = [...prev, `▸ ${text}`];
+          return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next;
+        });
         return;
       }
       setLog((prev) => {
@@ -838,12 +837,10 @@ data: [DONE]`,
 
       push("流程结束。会话保持打开，可在会话页继续。");
       setRunningSessions((n) => n + 1);
-      // Adopted session: refresh the load outline so the console reflects the
-      // turn that just happened (otherwise it keeps showing the stale snapshot
-      // from when the session was loaded, diverging from the response pane).
-      if (adoptedRef.current && sessionIdRef.current) {
-        void refreshOutline(sessionIdRef.current);
-      }
+      // No outline refresh here: the live output just appended IS this turn's
+      // record. Re-summarizing would replace the console (setLog) and throw
+      // away the full detail the user just watched scroll by. The loaded
+      // outline stays on top as the history summary; new turns append below.
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -1400,7 +1397,7 @@ data: [DONE]`,
             </button>
             <span className="right">{running ? "执行中…" : `${log.length} 行输出`}</span>
           </div>
-          <pre className="console-body" aria-live="polite">
+          <pre className="console-body" aria-live="polite" ref={consoleBodyRef}>
             {log.length > 0
               ? log.join("\n")
               : protocol === "openai"

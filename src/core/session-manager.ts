@@ -313,7 +313,13 @@ export class SessionManager {
     const started = Date.now();
     live.turnId = turnId;
     this.setState(live, "busy");
-    this.deps.bus.emit(sessionId, { type: "turn_started", turnId, data: {} });
+    // The prompt rides along so a later replay can label each turn; the
+    // transcript is append-only and this is the only place the input appears.
+    this.deps.bus.emit(sessionId, {
+      type: "turn_started",
+      turnId,
+      data: { input: input.slice(0, 500) },
+    });
 
     const done = (async () => {
       let stopReason = "end_turn";
