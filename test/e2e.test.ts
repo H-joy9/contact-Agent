@@ -27,6 +27,7 @@ const config: Config = {
   defaultApproval: "ask",
   startTimeoutMs: 20_000,
   maxConcurrentSessions: 4,
+  evictIdle: true,
   allowProbe: false,
   maxBufferEvents: 10_000,
   maxBufferBytes: 8 * 1024 * 1024,

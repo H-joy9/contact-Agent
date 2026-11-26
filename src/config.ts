@@ -20,6 +20,12 @@ const ConfigSchema = z.object({
   defaultApproval: z.enum(["ask", "allow_once", "deny"]).default("ask"),
   startTimeoutMs: z.coerce.number().int().positive().default(20_000),
   maxConcurrentSessions: z.coerce.number().int().positive().default(4),
+  /**
+   * When the live-session limit is hit, close the least-recently-used *idle*
+   * session instead of rejecting the request. Busy sessions and sessions with
+   * a pending approval are never evicted.
+   */
+  evictIdle: z.boolean().default(true),
   allowProbe: z.boolean().default(false),
   maxBufferEvents: z.coerce.number().int().positive().default(10_000),
   maxBufferBytes: z.coerce.number().int().positive().default(8 * 1024 * 1024),
@@ -50,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     defaultApproval: env.AGENT_GATEWAY_DEFAULT_APPROVAL || undefined,
     startTimeoutMs: env.AGENT_GATEWAY_START_TIMEOUT_MS,
     maxConcurrentSessions: env.AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS,
+    evictIdle: bool(env.AGENT_GATEWAY_EVICT_IDLE, true),
     allowProbe: bool(env.AGENT_GATEWAY_ALLOW_PROBE),
     maxBufferEvents: env.AGENT_GATEWAY_MAX_BUFFER_EVENTS,
     maxBufferBytes: env.AGENT_GATEWAY_MAX_BUFFER_BYTES,

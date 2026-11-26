@@ -267,9 +267,12 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
   // OpenAI client has no channel to answer a permission request mid-stream,
   // so `ask` only works with an out-of-band approver (console / REST).
   const approvalMode = body.agentApproval ?? ctx.settings.get().defaultApproval;
+  // Scoped to this turn: leaving it attached would auto-approve every later
+  // permission request on the session, even ones that asked for `ask`.
+  let stopAutoApproval: (() => void) | null = null;
   if (approvalMode !== "ask") {
     const from = handle.startSeq;
-    ctx.bus.subscribe(sessionId, from, (event) => {
+    stopAutoApproval = ctx.bus.subscribe(sessionId, from, (event) => {
       if (event.type !== "permission_request") return;
       const approvalId = String(event.data.approvalId ?? "");
       const options = Array.isArray(event.data.options)
@@ -322,7 +325,13 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
           if (!res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
         };
 
-        res.on("close", () => handle.close());
+        // A client disconnect stops event forwarding but NOT the agent turn; the
+        // turn keeps running so its result still lands in the transcript.
+        let aborted = false;
+        res.on("close", () => {
+          aborted = true;
+          handle.close();
+        });
         send(chunk(meta, { role: "assistant" }));
 
         let answer = "";
@@ -347,10 +356,17 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
               };
             }
           }
-          await handle.done;
+          if (!aborted) await handle.done;
         } finally {
           handle.close();
+          stopAutoApproval?.();
+          stopAutoApproval = null;
         }
+
+        // `handle.close()` unsubscribed the queue, so `handle.done` would never
+        // resolve for an aborted client; don't await it and don't persist a
+        // prefixHash computed from a partial stream.
+        if (aborted) return;
 
         if (errorData) {
           const failure = errorData as { code: string; message: string };
@@ -387,6 +403,8 @@ export function registerOpenAiRoutes(app: FastifyInstance, ctx: AppContext): voi
         await handle.done;
       } finally {
         handle.close();
+        stopAutoApproval?.();
+        stopAutoApproval = null;
       }
 
       if (errorData) {

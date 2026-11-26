@@ -232,7 +232,11 @@ curl -s -X POST http://127.0.0.1:8787/v1/sessions/<sessionId>/approvals/<approva
 
 - **不同会话之间完全并行**——每个会话一个独立 Agent 进程
 - **同一会话内严格串行**——busy 时返回 409 `TURN_IN_PROGRESS`（ACP v1 单 turn 语义）
-- 全局并发上限默认 4（`AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`），超出返回 429 `CONCURRENCY_LIMIT`
+- 全局并发上限默认 4（`AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`）
+- 达到上限时默认**淘汰最久未使用（LRU）的空闲会话进程**：记录保留、状态变 `closed`，
+  下次发消息走 `session/load` 自动恢复；忙碌中或等待审批的会话永远不会被淘汰
+- 被淘汰的会话会写入一条 `session_closed` 事件（`reason: "evicted"`）
+- 关闭淘汰：`AGENT_GATEWAY_EVICT_IDLE=false`，此时满载直接返回 429 `CONCURRENCY_LIMIT`
 - 审批按会话隔离，互不阻塞
 
 ### 会话配置（模型切换）
@@ -286,7 +290,8 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 | `AGENT_GATEWAY_WORKSPACE_ROOTS` | 空 | 允许的工作区根目录（`path.delimiter` 分隔） |
 | `AGENT_GATEWAY_APPROVAL_TIMEOUT_MS` | `600000` | 审批超时 |
 | `AGENT_GATEWAY_START_TIMEOUT_MS` | `20000` | Agent 启动超时 |
-| `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（超出返回 429） |
+| `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（满载时淘汰 LRU 空闲会话） |
+| `AGENT_GATEWAY_EVICT_IDLE` | `true` | 满载时是否淘汰最久未使用的空闲会话；关闭则返回 429 |
 | `AGENT_GATEWAY_ALLOW_PROBE` | `false` | 允许 `?deep=true` 主动探测 |
 | `AGENT_GATEWAY_CATALOG` | 内置 | 自定义 catalog 快照路径 |
 | `AGENT_GATEWAY_WEB_ROOT` | `web/dist` | 前端静态目录 |

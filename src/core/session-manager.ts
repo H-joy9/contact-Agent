@@ -33,6 +33,8 @@ interface LiveSession {
   turnId?: string;
   unsub: () => void;
   configOptions: Record<string, unknown>[];
+  /** In-memory LRU clock, updated on every event/turn; never written to disk. */
+  lastUsedAt: number;
 }
 
 export interface TurnHandle {
@@ -130,11 +132,58 @@ export class SessionManager {
     return entry;
   }
 
-  private checkCapacity(): void {
-    if (this.live.size >= this.deps.config.maxConcurrentSessions) {
+  /** The least-recently-used session that is safe to close, if any. */
+  private evictableSession(): LiveSession | null {
+    let victim: LiveSession | null = null;
+    for (const live of this.live.values()) {
+      // Only idle sessions: a running turn, a pending approval or a starting
+      // process must never be killed just to make room.
+      if (live.meta.state !== "ready" || live.turnId) continue;
+      if (this.deps.approval.listPending(live.meta.id).length > 0) continue;
+      if (!victim || live.lastUsedAt < victim.lastUsedAt) victim = live;
+    }
+    return victim;
+  }
+
+  /** Close the LRU idle session; returns false when nothing may be evicted. */
+  private async evictIdle(): Promise<boolean> {
+    const victim = this.evictableSession();
+    if (!victim) return false;
+    this.deps.log.info(
+      {
+        sessionId: victim.meta.id,
+        agentId: victim.meta.agentId,
+        idleMs: Date.now() - victim.lastUsedAt,
+      },
+      "evicting least-recently-used session",
+    );
+    try {
+      await this.close(victim.meta.id, "evicted");
+    } catch (err) {
+      // The session is already out of the live map, so capacity was freed.
+      this.deps.log.warn({ err, sessionId: victim.meta.id }, "eviction close failed");
+    }
+    return true;
+  }
+
+  /**
+   * Ensure one free slot, evicting idle sessions when configured. Throws
+   * CONCURRENCY_LIMIT only when the limit is full of sessions that must not
+   * be interrupted (busy / waiting for approval) or eviction is disabled.
+   */
+  private async ensureCapacity(): Promise<void> {
+    const limit = this.deps.config.maxConcurrentSessions;
+    let attempts = 0;
+    while (this.live.size >= limit) {
+      if (!this.deps.config.evictIdle) break;
+      if (attempts >= limit || !(await this.evictIdle())) break;
+      attempts += 1;
+    }
+    if (this.live.size >= limit) {
       throw new GatewayError("CONCURRENCY_LIMIT", "concurrent session limit reached", {
-        limit: this.deps.config.maxConcurrentSessions,
+        limit,
         active: this.live.size,
+        hint: "close idle sessions, or raise AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS",
       });
     }
   }
@@ -159,7 +208,13 @@ export class SessionManager {
 
     const startSeq = opts.loadAgentSessionId ? this.deps.bus.lastSeq(meta.id) : 0;
     const unsub = this.deps.bus.subscribe(meta.id, startSeq, (event) => this.handleEvent(meta.id, event));
-    this.live.set(meta.id, { meta, host, unsub, configOptions: [] });
+    this.live.set(meta.id, {
+      meta,
+      host,
+      unsub,
+      configOptions: [],
+      lastUsedAt: Date.now(),
+    });
 
     try {
       await host.start(this.deps.config.startTimeoutMs);
@@ -230,12 +285,7 @@ export class SessionManager {
     const stored = this.deps.store.get(req.sessionId);
     if (stored) {
       this.assertParamsCompatible(stored, req);
-      if (this.live.size >= this.deps.config.maxConcurrentSessions) {
-        throw new GatewayError("CONCURRENCY_LIMIT", "concurrent session limit reached", {
-          limit: this.deps.config.maxConcurrentSessions,
-          active: this.live.size,
-        });
-      }
+      await this.ensureCapacity();
       const entry = this.requireEntry(stored.agentId);
       if (entry.capabilities?.loadSession === false) {
         throw new GatewayError("NOT_IMPLEMENTED", "agent does not support session/load; cannot resume", {
@@ -266,7 +316,7 @@ export class SessionManager {
         { sessionId: req.sessionId },
       );
     }
-    this.checkCapacity();
+    await this.ensureCapacity();
     const entry = this.requireEntry(req.agent);
     const workspace = validateWorkspace(req.workspace, this.deps.config.workspaceRoots);
     const meta: SessionMeta = {
@@ -315,6 +365,7 @@ export class SessionManager {
 
     const turnId = newId("t");
     const started = Date.now();
+    live.lastUsedAt = started;
     live.turnId = turnId;
     this.setState(live, "busy");
     // The prompt rides along so a later replay can label each turn; the
@@ -380,7 +431,7 @@ export class SessionManager {
     await this.close(sessionId);
   }
 
-  async close(sessionId: string): Promise<void> {
+  async close(sessionId: string, reason: "closed" | "evicted" = "closed"): Promise<void> {
     const live = this.live.get(sessionId);
     if (!live) {
       // not live: if stored, just drop the record
@@ -400,9 +451,11 @@ export class SessionManager {
     this.deps.store.patch(live.meta.id, {
       state: "closed",
       seq: this.deps.bus.lastSeq(live.meta.id),
-      lastActivity: nowIso(),
+      // Eviction is housekeeping, not user activity: keep the real last-use
+      // time so the archive does not claim the session was used just now.
+      ...(reason === "closed" ? { lastActivity: nowIso() } : {}),
     });
-    this.deps.bus.emit(live.meta.id, { type: "session_closed", data: { reason: "closed" } });
+    this.deps.bus.emit(live.meta.id, { type: "session_closed", data: { reason } });
   }
 
   statusOf(sessionId: string): {
@@ -511,6 +564,7 @@ export class SessionManager {
   private handleEvent(sessionId: string, event: GatewayEvent): void {
     const live = this.live.get(sessionId);
     if (!live) return;
+    live.lastUsedAt = Date.now();
     if (event.type === "permission_request") {
       this.setState(live, "waiting_approval");
     } else if (event.type === "permission_resolved" && live.meta.state === "waiting_approval") {

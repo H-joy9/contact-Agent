@@ -34,6 +34,11 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
         loopbackOnly: ctx.config.host === "127.0.0.1",
         tokenEnabled: Boolean(ctx.config.token),
       },
+      limits: {
+        maxConcurrentSessions: ctx.config.maxConcurrentSessions,
+        evictIdle: ctx.config.evictIdle,
+        liveSessions: ctx.manager.liveIds().length,
+      },
     };
   });
 }
