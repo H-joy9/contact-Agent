@@ -131,12 +131,12 @@ function hasAllRequires(entry: AgentEntry): boolean {
 }
 
 /**
- * A command found in a user-configured extra directory is only *discovered* —
- * it stays `unknown` until an ACP handshake proves it actually speaks ACP.
+ * `npx` only proves npx exists — the package may still need downloading, so it
+ * stays `unknown` until an ACP handshake confirms it.
  */
 function stateFor(via: string | undefined, id: string): AgentState {
   if (via === undefined) return "not_installed";
-  if (via === "npx" || via === "extra") return probedOk.has(id) ? "ready" : "unknown";
+  if (via === "npx") return probedOk.has(id) ? "ready" : "unknown";
   return "ready";
 }
 
@@ -150,7 +150,6 @@ export function discover(
 ): DiscoveredAgent[] {
   const dataRoot = opts.dataRoot ?? path.join(process.cwd(), "data");
   loadState(dataRoot);
-  const extraDirs = opts.overrides?.extraDirs ?? [];
   const results: DiscoveredAgent[] = [];
 
   for (const entry of entries) {
@@ -184,7 +183,7 @@ export function discover(
     const covered = new Set(entries.flatMap((e) => e.detect.map((d) => d.toLowerCase())));
     for (const name of KNOWN_CANDIDATES) {
       if (covered.has(name.toLowerCase())) continue;
-      const p = findExecutable(name, process.env, extraDirs);
+      const p = findExecutable(name);
       if (!p) continue;
       results.push({
         id: name,

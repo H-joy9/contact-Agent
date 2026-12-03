@@ -1,11 +1,10 @@
-import { existsSync, statSync } from "node:fs";
-import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { AppContext } from "../app.js";
 import { probeAgent } from "../core/acp-host.js";
 import { GatewayError } from "../core/errors.js";
 import { resolveLaunch } from "../agents/launcher.js";
+import { normalizeUserPath, resolveUserOverride } from "../agents/resolve-command.js";
 import { getInstallJob, resolveInstallSpec, startInstall } from "../agents/installer.js";
 import { nowIso } from "../util/time.js";
 import { ROUTES, invocationFor, snippetsFor } from "./routes.js";
@@ -16,12 +15,8 @@ const querySchema = z.object({
 });
 
 /** Runtime search roots / path overrides, shared by discovery and launching. */
-function commandOverrides(ctx: AppContext): {
-  extraDirs: string[];
-  pathOverrides: Record<string, string>;
-} {
-  const settings = ctx.settings.get();
-  return { extraDirs: settings.agentDirs, pathOverrides: settings.agentPathOverrides };
+function commandOverrides(ctx: AppContext): { pathOverrides: Record<string, string> } {
+  return { pathOverrides: ctx.settings.get().agentPathOverrides };
 }
 
 export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -118,24 +113,45 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
       .parse(request.body ?? {}) as { path: string | null };
 
     const next = { ...ctx.settings.get().agentPathOverrides };
+    let resolvedPath: string | null = null;
     if (body.path === null) {
       delete next[id];
     } else {
-      if (!path.isAbsolute(body.path)) {
-        throw new GatewayError("INVALID_REQUEST", "path must be absolute", { path: body.path });
+      const candidate = normalizeUserPath(body.path);
+      if (!candidate) {
+        throw new GatewayError(
+          "INVALID_REQUEST",
+          "path must be an absolute executable file or a directory containing one",
+          { path: body.path },
+        );
       }
-      if (!existsSync(body.path) || !statSync(body.path).isFile()) {
-        throw new GatewayError("INVALID_REQUEST", "path does not point to a file", {
-          path: body.path,
-        });
+      // Validate the override itself (no fallback to PATH): saving a path that
+      // cannot produce a launch command would leave the agent looking
+      // configured but silently resolving to something else.
+      const resolved = resolveUserOverride(candidate, entry, {
+        ...process.env,
+        ...(entry.launch.env ?? {}),
+      });
+      if (!resolved) {
+        throw new GatewayError(
+          "INVALID_REQUEST",
+          "no executable for this agent was found at that path",
+          {
+            path: candidate,
+            lookedFor: [...new Set([entry.launch.bin, entry.detect[0]].filter(Boolean))],
+            hint: "pass the executable itself, or the directory that contains it",
+          },
+        );
       }
-      next[id] = body.path;
+      resolvedPath = resolved.command;
+      next[id] = candidate;
     }
 
     const settings = ctx.settings.update({ agentPathOverrides: next });
     ctx.invalidateDiscovery();
     return {
       settings,
+      resolvedPath,
       agent: ctx.discover().find((agent) => agent.id === id) ?? null,
     };
   });

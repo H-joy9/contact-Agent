@@ -30,12 +30,9 @@ const ConfigSchema = z.object({
   maxBufferEvents: z.coerce.number().int().positive().default(10_000),
   maxBufferBytes: z.coerce.number().int().positive().default(8 * 1024 * 1024),
   /**
-   * Extra directories appended to the agent search path. They are searched
-   * after PATH and the platform defaults, so they can add tools but never
-   * shadow a system command.
+   * agentId → absolute path to an executable or a directory containing it.
+   * Highest-priority resolution; everything else is discovered from PATH.
    */
-  agentDirs: z.array(z.string()).default([]),
-  /** agentId → absolute executable path. Highest-priority resolution. */
   agentPathOverrides: z.record(z.string(), z.string()).default({}),
   logLevel: z.string().default("info"),
   catalogPath: z.string().optional(),
@@ -82,10 +79,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowProbe: bool(env.AGENT_GATEWAY_ALLOW_PROBE),
     maxBufferEvents: env.AGENT_GATEWAY_MAX_BUFFER_EVENTS,
     maxBufferBytes: env.AGENT_GATEWAY_MAX_BUFFER_BYTES,
-    agentDirs: (env.AGENT_GATEWAY_AGENT_DIRS ?? "")
-      .split(path.delimiter)
-      .map((dir) => dir.trim())
-      .filter(Boolean),
     agentPathOverrides: parseAgentPaths(env.AGENT_GATEWAY_AGENT_PATHS),
     logLevel: env.AGENT_GATEWAY_LOG_LEVEL || "info",
     catalogPath: env.AGENT_GATEWAY_CATALOG || undefined,

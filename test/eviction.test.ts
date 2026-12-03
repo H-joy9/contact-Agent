@@ -27,7 +27,6 @@ function makeConfig(dataDir: string, limit: number, evictIdle: boolean): Config 
     allowProbe: false,
     maxBufferEvents: 10_000,
     maxBufferBytes: 8 * 1024 * 1024,
-  agentDirs: [],
   agentPathOverrides: {},
     logLevel: "silent",
     catalogPath: undefined,

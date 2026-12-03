@@ -14,16 +14,7 @@ import {
   TerminalWindow,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  api,
-  getAgent,
-  getAgents,
-  getInstallJob,
-  getSettings,
-  patchSettings,
-  setAgentPath,
-  startInstall,
-} from "../api/client";
+import { api, getAgent, getAgents, getInstallJob, setAgentPath, startInstall } from "../api/client";
 import {
   type OrderMap,
   byUserOrder,
@@ -66,7 +57,6 @@ const RESOLVE_LABELS: Record<string, string> = {
   override: "手动指定",
   managed: "网关托管",
   path: "PATH",
-  extra: "额外目录",
   npx: "npx",
   bundled: "仓库依赖",
 };
@@ -89,10 +79,7 @@ export function AgentsPage() {
   };
   const [installing, setInstalling] = useState(false);
   const [installJob, setInstallJob] = useState<InstallJob | null>(null);
-  // Agent search roots (global) and per-agent executable override.
-  const [dirsOpen, setDirsOpen] = useState(false);
-  const [dirsDraft, setDirsDraft] = useState("");
-  const [savingDirs, setSavingDirs] = useState(false);
+  // Per-agent executable override (a file, or a directory containing it).
   const [pathDraft, setPathDraft] = useState("");
   const [savingPath, setSavingPath] = useState(false);
   const installPollRef = useRef<number | null>(null);
@@ -184,38 +171,6 @@ export function AgentsPage() {
     }
   };
 
-  const toggleDirs = async () => {
-    if (!dirsOpen) {
-      try {
-        const settings = await getSettings();
-        setDirsDraft(settings.agentDirs.join("\n"));
-      } catch (err) {
-        notify("error", `读取设置失败：${(err as Error).message}`);
-        return;
-      }
-    }
-    setDirsOpen((value) => !value);
-  };
-
-  const saveDirs = async () => {
-    if (savingDirs) return;
-    setSavingDirs(true);
-    try {
-      const dirs = dirsDraft
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      await patchSettings({ agentDirs: dirs });
-      await load(true);
-      notify("success", dirs.length > 0 ? `已保存 ${dirs.length} 个探测目录` : "已清空探测目录");
-      setDirsOpen(false);
-    } catch (err) {
-      notify("error", `保存失败：${(err as Error).message}`);
-    } finally {
-      setSavingDirs(false);
-    }
-  };
-
   const savePath = async (value: string | null) => {
     if (!detail || savingPath) return;
     setSavingPath(true);
@@ -224,7 +179,10 @@ export function AgentsPage() {
       if (result.agent) setDetail(result.agent);
       setPathDraft(result.agent?.resolvedVia === "override" ? (result.agent.path ?? "") : "");
       await load(true);
-      notify("success", value ? "已指定可执行文件" : "已清除指定路径");
+      notify(
+        "success",
+        value ? `已指定：${result.resolvedPath ?? value}` : "已清除指定路径",
+      );
     } catch (err) {
       notify("error", `保存失败：${(err as Error).message}`);
     } finally {
@@ -343,10 +301,6 @@ export function AgentsPage() {
           <p>本机发现的编码 Agent。状态、能力与统一调用方式都在这里。</p>
         </div>
         <div className="header-actions">
-          <button className="btn secondary" onClick={() => void toggleDirs()}>
-            <TerminalWindow size={16} aria-hidden="true" />
-            探测目录
-          </button>
           <button className="btn secondary" onClick={() => void load(true)} disabled={loading}>
             <ArrowClockwise size={16} className={loading ? "spin" : ""} aria-hidden="true" />
             {loading ? "扫描中…" : "重新扫描"}
@@ -376,33 +330,6 @@ export function AgentsPage() {
           </button>
         </div>
       </header>
-
-      {dirsOpen && (
-        <section className="panel agent-dirs-panel" aria-label="额外探测目录">
-          <div>
-            <strong>额外探测目录</strong>
-            <p className="muted small">
-              每行一个绝对路径，追加在 PATH 与平台默认目录之后——只补充、不会遮蔽系统命令。
-              命中后仍需一次 ACP 握手才会标为可用。npx 类 Agent 不受影响。
-            </p>
-          </div>
-          <textarea
-            value={dirsDraft}
-            onChange={(event) => setDirsDraft(event.target.value)}
-            placeholder={"D:\\tools\nE:\\bin"}
-            spellCheck={false}
-            aria-label="额外探测目录，每行一个"
-          />
-          <div className="agent-dirs-actions">
-            <button className="btn primary sm" onClick={() => void saveDirs()} disabled={savingDirs}>
-              {savingDirs ? "保存中…" : "保存并重新扫描"}
-            </button>
-            <button className="btn secondary sm" onClick={() => setDirsOpen(false)} disabled={savingDirs}>
-              取消
-            </button>
-          </div>
-        </section>
-      )}
 
       {catalog && !catalog.upToDate && (
         <div className="alert warning" role="status">
@@ -723,7 +650,7 @@ export function AgentsPage() {
                       <input
                         value={pathDraft}
                         onChange={(event) => setPathDraft(event.target.value)}
-                        placeholder="指定可执行文件的绝对路径"
+                        placeholder="可执行文件，或包含它的目录（绝对路径）"
                         spellCheck={false}
                         aria-label={`为 ${detail.id} 指定可执行文件`}
                       />
@@ -745,7 +672,8 @@ export function AgentsPage() {
                       )}
                     </div>
                     <p className="muted small">
-                      指定后优先级最高，发现与启动同时生效；留空保存等于清除。
+                      优先级最高，发现与启动同时生效；支持 exe、npm shim 或无扩展名脚本。
+                      给目录时会在其中（含同名子目录）查找该 Agent 的入口；留空保存等于清除。
                     </p>
                   </>
                 )}

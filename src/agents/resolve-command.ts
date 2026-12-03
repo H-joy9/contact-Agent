@@ -1,13 +1,16 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { findExecutable, isWindows } from "../platform/paths.js";
+import {
+  executableCandidates,
+  expandHome,
+  findExecutable,
+  isWindows,
+} from "../platform/paths.js";
 import type { AgentEntry, ResolveVia } from "./types.js";
 
-/** Runtime-configurable search roots and per-agent executable overrides. */
+/** Runtime-configurable per-agent executable overrides. */
 export interface CommandOverrides {
-  /** Extra directories appended to the search path (lowest priority). */
-  extraDirs?: string[];
-  /** agentId → absolute executable path. Highest priority. */
+  /** agentId → absolute path to an executable **or** a directory containing it. */
   pathOverrides?: Record<string, string>;
 }
 
@@ -33,34 +36,99 @@ export function expandPlaceholders(value: string, root = process.cwd()): string 
   return value.replaceAll("${ROOT}", root);
 }
 
-/** Keep only usable extra roots: absolute, existing directories, de-duplicated. */
-export function validExtraDirs(dirs: string[] = []): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of dirs) {
-    if (!raw || !path.isAbsolute(raw)) continue;
+/**
+ * Normalize a user-supplied path: trim, drop the quotes Windows "Copy as path"
+ * adds, expand `~`, and require an absolute result. Returns null when unusable.
+ */
+export function normalizeUserPath(raw: string): string | null {
+  let value = raw.trim();
+  while (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  if (!value) return null;
+  const expanded = expandHome(value);
+  if (!path.isAbsolute(expanded)) return null;
+  return path.resolve(expanded);
+}
+
+/** Directory names an override directory is searched for, in order. */
+function entryNames(entry: AgentEntry): string[] {
+  const names = [entry.launch.bin, entry.detect[0]].filter(
+    (name): name is string => typeof name === "string" && name.length > 0,
+  );
+  return [...new Set(names)];
+}
+
+function findInDir(dir: string, names: string[], env: NodeJS.ProcessEnv): string | null {
+  for (const name of names) {
+    for (const candidate of executableCandidates(name, env)) {
+      const hit = findExecutable(path.join(dir, candidate), env);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/**
+ * A directory override covers both layouts seen in the wild:
+ *   <dir>/<bin>            npm global shims (kimi, codex-acp)
+ *   <dir>/<bin>/<bin>.exe  qoder (`~/.qoder/bin/qodercli/qodercli.exe`)
+ * Only one level deep and only exact names — never a recursive or "newest
+ * file" scan.
+ */
+function resolveDirectoryOverride(
+  dir: string,
+  entry: AgentEntry,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  const names = entryNames(entry);
+  const direct = findInDir(dir, names, env);
+  if (direct) return direct;
+  for (const name of names) {
+    const nested = path.join(dir, name);
     try {
-      if (!statSync(raw).isDirectory()) continue;
+      if (!statSync(nested).isDirectory()) continue;
     } catch {
       continue;
     }
-    const resolved = path.resolve(raw);
-    const key = isWindows ? resolved.toLowerCase() : resolved;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(resolved);
+    const hit = findInDir(nested, names, env);
+    if (hit) return hit;
   }
-  return out;
+  return null;
 }
 
-function viaOf(command: string, extraDirs: string[]): ResolveVia {
-  const dir = path.dirname(command);
-  const key = isWindows ? dir.toLowerCase() : dir;
-  for (const extra of extraDirs) {
-    const normalized = isWindows ? extra.toLowerCase() : extra;
-    if (key === normalized) return "extra";
+/**
+ * Resolve a user-supplied override *without* falling back to automatic
+ * discovery. The save endpoint uses this to reject paths that would silently
+ * resolve to something else at launch time.
+ */
+export function resolveUserOverride(
+  raw: string,
+  entry: AgentEntry,
+  env: NodeJS.ProcessEnv = process.env,
+): { command: string; hitDir: string } | null {
+  const target = normalizeUserPath(raw);
+  if (!target) return null;
+
+  let isDirectory = false;
+  try {
+    const stat = statSync(target);
+    if (stat.isFile()) {
+      const hit = findExecutable(target, env);
+      return hit ? { command: hit, hitDir: path.dirname(hit) } : null;
+    }
+    isDirectory = stat.isDirectory();
+  } catch {
+    return null;
   }
-  return "path";
+  if (!isDirectory) return null;
+
+  const hit = resolveDirectoryOverride(target, entry, env);
+  return hit ? { command: hit, hitDir: path.dirname(hit) } : null;
 }
 
 function bundledCommand(root: string, bin: string): string | null {
@@ -75,7 +143,11 @@ function bundledCommand(root: string, bin: string): string | null {
  * Discovery and launching both call this, so "shown as ready" and "can start"
  * can never disagree again. Resolution order:
  *
- *   override → managed dir → PATH (+ extra dirs) → npx
+ *   override (file or directory) → managed dir → PATH → npx
+ *
+ * An override keeps the recipe's own args: for `npx` entries that means the
+ * `-y package@version` bootstrap is *not* added, which is exactly right when
+ * the user points at a locally installed executable.
  */
 export function resolveCommand(input: ResolveInput): ResolvedCommand | null {
   const { entry, dataRoot } = input;
@@ -85,15 +157,14 @@ export function resolveCommand(input: ResolveInput): ResolvedCommand | null {
     ...(entry.launch.env ?? {}),
   };
   const args = (entry.launch.args ?? []).map((arg) => expandPlaceholders(arg, root));
-  const extraDirs = validExtraDirs(input.overrides?.extraDirs ?? []);
 
   const override = input.overrides?.pathOverrides?.[entry.id];
   if (override) {
-    const hit = findExecutable(override, env);
+    const hit = resolveUserOverride(override, entry, env);
     // An unusable override falls through to automatic resolution instead of
-    // making the agent disappear — the path is recorded as an error upstream.
+    // making the agent disappear — the save endpoint rejects bad paths up front.
     if (hit) {
-      return { command: hit, args, env, via: "override", hitDir: path.dirname(hit) };
+      return { command: hit.command, args, env, via: "override", hitDir: hit.hitDir };
     }
   }
 
@@ -111,22 +182,17 @@ export function resolveCommand(input: ResolveInput): ResolvedCommand | null {
         return { command: managedHit, args, env, via: "managed", hitDir: path.dirname(managedHit) };
       }
       const hit =
-        findExecutable(entry.launch.bin ?? "", env, extraDirs) ??
-        findExecutable(entry.detect[0] ?? "", env, extraDirs);
-      return hit
-        ? { command: hit, args, env, via: viaOf(hit, extraDirs), hitDir: path.dirname(hit) }
-        : null;
+        findExecutable(entry.launch.bin ?? "", env) ?? findExecutable(entry.detect[0] ?? "", env);
+      return hit ? { command: hit, args, env, via: "path", hitDir: path.dirname(hit) } : null;
     }
 
     case "path": {
-      const hit = findExecutable(entry.launch.bin ?? "", env, extraDirs);
-      return hit
-        ? { command: hit, args, env, via: viaOf(hit, extraDirs), hitDir: path.dirname(hit) }
-        : null;
+      const hit = findExecutable(entry.launch.bin ?? "", env);
+      return hit ? { command: hit, args, env, via: "path", hitDir: path.dirname(hit) } : null;
     }
 
     case "npx": {
-      const npx = findExecutable("npx", env, extraDirs);
+      const npx = findExecutable("npx", env);
       if (!npx) return null;
       const pkg = entry.launch.version
         ? `${entry.launch.package}@${entry.launch.version}`

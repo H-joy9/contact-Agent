@@ -5,9 +5,7 @@ import { ROUTES } from "./routes.js";
 
 const patchSchema = z.object({
   defaultApproval: z.enum(["ask", "allow_once", "deny"]).optional(),
-  /** Extra search roots; invalid entries are dropped by the store. */
-  agentDirs: z.array(z.string()).optional(),
-  /** agentId → absolute executable path. */
+  /** agentId → absolute path to an executable or a directory containing it. */
   agentPathOverrides: z.record(z.string(), z.string()).optional(),
 });
 

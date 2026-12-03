@@ -25,7 +25,7 @@ export interface AgentInfo {
   discovered: boolean;
   path?: string;
   /** Where the launchable command was found. */
-  resolvedVia?: "override" | "managed" | "path" | "extra" | "npx" | "bundled";
+  resolvedVia?: "override" | "managed" | "path" | "npx" | "bundled";
   /** Directory the command was found in. */
   resolvedDir?: string;
   version?: string;

@@ -103,13 +103,11 @@ export function createContext(config: Config, log: Logger): AppContext {
   // initial value; anything saved from the UI wins across restarts.
   const settings = new SettingsStore(config.dataDir, {
     defaultApproval: config.defaultApproval,
-    agentDirs: config.agentDirs,
     agentPathOverrides: config.agentPathOverrides,
   });
-  const commandOverrides = (): { extraDirs: string[]; pathOverrides: Record<string, string> } => {
-    const current = settings.get();
-    return { extraDirs: current.agentDirs, pathOverrides: current.agentPathOverrides };
-  };
+  const commandOverrides = (): { pathOverrides: Record<string, string> } => ({
+    pathOverrides: settings.get().agentPathOverrides,
+  });
   const manager = new SessionManager({
     config,
     catalog,

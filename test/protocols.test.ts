@@ -31,7 +31,6 @@ const config: Config = {
   allowProbe: false,
   maxBufferEvents: 10_000,
   maxBufferBytes: 8 * 1024 * 1024,
-  agentDirs: [],
   agentPathOverrides: {},
   logLevel: "silent",
   catalogPath: undefined,

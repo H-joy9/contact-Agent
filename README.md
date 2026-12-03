@@ -117,7 +117,7 @@ Base URL：`http://127.0.0.1:8787`
 | `GET /v1/sessions/{id}/events` | 实时订阅（旁听已有会话 / Last-Event-ID 重连） |
 | `GET/POST /v1/sessions/{id}/config` | 会话配置（模型 / 模式 / 推理力度） |
 | `POST /v1/agents/{id}/models/refresh` | 重新读取该 Agent 的模型清单（优先复用活跃会话，否则起一次临时 ACP 会话） |
-| `PUT /v1/agents/{id}/path` | 指定该 Agent 的可执行文件（`{"path":"..."}`，`null` 清除）；立即生效 |
+| `PUT /v1/agents/{id}/path` | 指定该 Agent 的可执行文件**或目录**（`{"path":"..."}`，`null` 清除）；保存时即校验 |
 | `GET /v1/sessions/{id}/approvals` | 查询未决审批 |
 | `DELETE /v1/sessions/{id}` | 销毁会话（杀 Agent 进程树） |
 
@@ -279,17 +279,24 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 
 > `npx` 条目之所以不算 `ready`：`npx` 只证明 npx 存在，不证明包已安装。把它们标成"可用"会误导调用方。
 
-### 自定义探测目录
+### 指定 Agent 路径
 
-默认只在 `PATH` 和一组平台目录里找可执行文件。装在别处的 Agent 有两种补法：
+默认只从 `PATH`、平台默认目录和网关托管目录里找可执行文件。装在别处的 Agent，
+可以单独指定它的位置——**exe 文件或包含它的目录都行**，服务端按实际类型判定：
 
-| 方式 | 配置 | 说明 |
-|---|---|---|
-| 追加搜索目录 | `AGENT_GATEWAY_AGENT_DIRS`（`path.delimiter` 分隔）或 `PATCH /v1/settings {"agentDirs":[...]}` | 追加在 `PATH` 与平台目录**之后**，只补充、不遮蔽系统命令；命中的条目先标 `unknown`，握手成功才转 `ready` |
-| 指定单个 Agent | `AGENT_GATEWAY_AGENT_PATHS`（`id=/abs/path,...`）或 `PUT /v1/agents/{id}/path` | 优先级最高，发现和启动同时生效 |
+| 填什么 | 行为 |
+|---|---|
+| 可执行文件 | 直接作为启动命令（支持 exe、npm 的 `.cmd`/无扩展名 shim） |
+| 目录 | 在该目录里按 catalog 的入口名查找；再找一层同名子目录（覆盖 `~/.qoder/bin/qodercli/qodercli.exe` 这类布局） |
 
-`GET /v1/agents` 会为每条返回 `resolvedVia`（`override` / `managed` / `path` / `extra` / `npx` / `bundled`）
-和 `resolvedDir`，便于判断"它到底是从哪找到的"。`npx` 类 Agent 不受目录配置影响——包由 npx 自己解析下载。
+- 配置：`AGENT_GATEWAY_AGENT_PATHS`（`id=/abs/path,...`）或 `PUT /v1/agents/{id}/path`
+- **保存时就会解析**：解析不出可执行文件直接返回 400，不会存一个"看起来配好了"的死路径
+- 对 `npx` 类 Agent 指定本地路径后，不再追加 `-y package@version`，直接运行该文件
+- adapter 类（如 claude-acp，命令是 `node` + 脚本参数）指定目录只会替换宿主 runtime；
+  想换 adapter 位置仍应改 `catalog/overrides.json`
+
+`GET /v1/agents` 会为每条返回 `resolvedVia`（`override` / `managed` / `path` / `npx` / `bundled`）
+和 `resolvedDir`，便于判断"它到底是从哪找到的"。
 
 ---
 
@@ -305,8 +312,7 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 | `AGENT_GATEWAY_START_TIMEOUT_MS` | `20000` | Agent 启动超时 |
 | `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（满载时淘汰 LRU 空闲会话） |
 | `AGENT_GATEWAY_EVICT_IDLE` | `true` | 满载时是否淘汰最久未使用的空闲会话；关闭则返回 429 |
-| `AGENT_GATEWAY_AGENT_DIRS` | 空 | 额外 Agent 搜索目录（`path.delimiter` 分隔，排在 PATH 之后） |
-| `AGENT_GATEWAY_AGENT_PATHS` | 空 | 指定 Agent 可执行文件（`id=/abs/path,...`，优先级最高） |
+| `AGENT_GATEWAY_AGENT_PATHS` | 空 | 指定 Agent 可执行文件或目录（`id=/abs/path,...`，优先级最高） |
 | `AGENT_GATEWAY_ALLOW_PROBE` | `false` | 允许 `?deep=true` 主动探测 |
 | `AGENT_GATEWAY_CATALOG` | 内置 | 自定义 catalog 快照路径 |
 | `AGENT_GATEWAY_WEB_ROOT` | `web/dist` | 前端静态目录 |

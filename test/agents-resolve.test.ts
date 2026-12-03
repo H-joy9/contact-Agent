@@ -9,7 +9,6 @@ import type { AgentEntry, AgentLaunch } from "../src/agents/types.js";
 
 const root = mkdtempSync(path.join(tmpdir(), "agw-resolve-"));
 const dataRoot = path.join(root, "data");
-const extraDir = path.join(root, "extra");
 const bundledRoot = path.join(root, "bundled");
 let counter = 0;
 
@@ -44,7 +43,6 @@ function agent(overrides: Partial<AgentEntry> & { launch: AgentLaunch }): AgentE
 }
 
 before(() => {
-  mkdirSync(extraDir, { recursive: true });
   mkdirSync(dataRoot, { recursive: true });
 });
 
@@ -61,37 +59,7 @@ describe("resolveCommand", () => {
     assert.match(path.basename(resolved.command), /^node(\.exe)?$/i);
   });
 
-  it("finds a command in an extra directory", () => {
-    const bin = unique("extra-agent");
-    writeExec(extraDir, bin);
-    const entry = agent({ launch: { kind: "path", bin } });
-
-    const resolved = resolveCommand({
-      entry,
-      dataRoot,
-      overrides: { extraDirs: [extraDir] },
-    });
-    assert.ok(resolved, "extra directory should make the agent discoverable");
-    assert.equal(resolved.via, "extra");
-    assert.equal(path.resolve(resolved.hitDir!), path.resolve(extraDir));
-  });
-
-  it("lets PATH win over an extra directory with the same name", () => {
-    const shadowDir = path.join(root, "shadow");
-    const shadow = writeExec(shadowDir, "node");
-    const entry = agent({ launch: { kind: "path", bin: "node" } });
-
-    const resolved = resolveCommand({
-      entry,
-      dataRoot,
-      overrides: { extraDirs: [shadowDir] },
-    });
-    assert.ok(resolved);
-    assert.equal(resolved.via, "path", "extra dirs must not shadow system commands");
-    assert.notEqual(path.resolve(resolved.command), path.resolve(shadow));
-  });
-
-  it("honours a per-agent path override above everything else", () => {
+  it("uses a per-agent override file above everything else", () => {
     const nodePath = findExecutable("node");
     assert.ok(nodePath);
     const entry = agent({ launch: { kind: "path", bin: unique("no-such-bin") } });
@@ -106,6 +74,64 @@ describe("resolveCommand", () => {
     assert.equal(path.resolve(resolved.command), path.resolve(nodePath));
   });
 
+  it("accepts a directory override containing the executable", () => {
+    // npm global layout: <dir>/kimi, <dir>/kimi.cmd
+    const bin = unique("dir-agent");
+    const dir = path.join(root, "tools");
+    const file = writeExec(dir, bin);
+    const entry = agent({ launch: { kind: "path", bin } });
+
+    const resolved = resolveCommand({
+      entry,
+      dataRoot,
+      overrides: { pathOverrides: { [entry.id]: dir } },
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.via, "override");
+    assert.equal(path.resolve(resolved.command), path.resolve(file));
+  });
+
+  it("finds the executable in a same-name subdirectory (qoder layout)", () => {
+    // ~/.qoder/bin/qodercli/qodercli.exe
+    const bin = unique("nested-agent");
+    const parent = path.join(root, "qoder-bin");
+    const file = writeExec(path.join(parent, bin), bin);
+    const entry = agent({ launch: { kind: "path", bin } });
+
+    const resolved = resolveCommand({
+      entry,
+      dataRoot,
+      overrides: { pathOverrides: { [entry.id]: parent } },
+    });
+    assert.ok(resolved, "one level of <dir>/<bin>/<bin> must be supported");
+    assert.equal(path.resolve(resolved.command), path.resolve(file));
+  });
+
+  it("strips the quotes Windows 'Copy as path' adds", () => {
+    const nodePath = findExecutable("node");
+    assert.ok(nodePath);
+    const entry = agent({ launch: { kind: "path", bin: unique("no-such-bin") } });
+
+    const resolved = resolveCommand({
+      entry,
+      dataRoot,
+      overrides: { pathOverrides: { [entry.id]: `"${nodePath}"` } },
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.via, "override");
+    assert.equal(path.resolve(resolved.command), path.resolve(nodePath));
+  });
+
+  it("ignores a relative override and falls back to automatic resolution", () => {
+    const entry = agent({ launch: { kind: "path", bin: unique("nowhere") } });
+    const resolved = resolveCommand({
+      entry,
+      dataRoot,
+      overrides: { pathOverrides: { [entry.id]: "relative/dir" } },
+    });
+    assert.equal(resolved, null);
+  });
+
   it("prefers the managed install directory for binary agents", () => {
     // Managed installs drop the binary under its exact name (e.g. kimi.exe).
     const bin = isWindows ? `${unique("managed-bin")}.exe` : unique("managed-bin");
@@ -116,19 +142,13 @@ describe("resolveCommand", () => {
     writeFileSync(managed, "binary");
     if (!isWindows) chmodSync(managed, 0o755);
 
-    const resolved = resolveCommand({
-      entry,
-      dataRoot,
-      overrides: { pathOverrides: {} },
-    });
+    const resolved = resolveCommand({ entry, dataRoot });
     assert.ok(resolved);
     assert.equal(resolved.via, "managed");
     assert.equal(path.resolve(resolved.command), path.resolve(managed));
   });
 
   it("falls back to PATH when the managed directory is empty (kimi regression)", () => {
-    // `kimi` is a binary distribution installed globally by npm, so it only
-    // exists on PATH. Discovery used to see it while launching failed.
     const entry = agent({
       launch: { kind: "binary", bin: unique("missing-binary") },
       detect: ["node"],
@@ -149,6 +169,20 @@ describe("resolveCommand", () => {
     assert.deepEqual(resolved.args, ["-y", "@scope/pkg@1.2.3", "--acp"]);
   });
 
+  it("does not add the npx bootstrap args when overridden to a local executable", () => {
+    const entry = agent({
+      launch: { kind: "npx", package: "@scope/pkg", version: "1.2.3", args: ["--acp"] },
+    });
+    const resolved = resolveCommand({
+      entry,
+      dataRoot,
+      overrides: { pathOverrides: { [entry.id]: process.execPath } },
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.via, "override");
+    assert.deepEqual(resolved.args, ["--acp"], "local shim must not receive '-y pkg@version'");
+  });
+
   it("resolves bundled commands inside node_modules/.bin", () => {
     const bin = unique("bundled-bin");
     const file = writeExec(path.join(bundledRoot, "node_modules", ".bin"), bin);
@@ -167,15 +201,5 @@ describe("resolveCommand", () => {
     const resolved = resolveCommand({ entry, dataRoot, root: bundledRoot });
     assert.ok(resolved);
     assert.deepEqual(resolved.args, [`${bundledRoot}/agent.js`]);
-  });
-
-  it("ignores unusable extra directories", () => {
-    const entry = agent({ launch: { kind: "path", bin: unique("nowhere") } });
-    const resolved = resolveCommand({
-      entry,
-      dataRoot,
-      overrides: { extraDirs: ["relative/dir", path.join(root, "does-not-exist")] },
-    });
-    assert.equal(resolved, null);
   });
 });

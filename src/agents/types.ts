@@ -4,7 +4,7 @@ export type LaunchKind = "bundled" | "npx" | "binary" | "path";
 export type AgentState = "ready" | "not_installed" | "unsupported" | "unknown";
 
 /** Where a launchable command was found. */
-export type ResolveVia = "override" | "managed" | "path" | "extra" | "npx" | "bundled";
+export type ResolveVia = "override" | "managed" | "path" | "npx" | "bundled";
 
 /** How this agent can be installed on this machine, if we know a reliable way. */
 export type InstallSpec =
@@ -62,7 +62,7 @@ export interface DiscoveredAgent {
   state: AgentState;
   source: AgentSource | null;
   path?: string;
-  /** How the launchable command was resolved (override / managed / path / extra / npx). */
+  /** How the launchable command was resolved (override / managed / path / npx / bundled). */
   resolvedVia?: ResolveVia;
   /** Directory the command was found in — lets the UI say "from D:\tools". */
   resolvedDir?: string;
