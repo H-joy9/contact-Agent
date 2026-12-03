@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { findExecutable } from "../platform/paths.js";
+import { parseLegacyExit } from "../util/exit-code.js";
 import { nowIso } from "../util/time.js";
 import { resolveCommand, type CommandOverrides } from "./resolve-command.js";
 import type { AgentEntry, AgentState, DiscoveredAgent } from "./types.js";
@@ -21,6 +22,25 @@ let stateLoaded = false;
 interface PersistedAgentState {
   probedOk?: string[];
   errors?: Record<string, NonNullable<DiscoveredAgent["lastError"]>>;
+}
+
+/** Rewrite persisted errors from the pre-exit-decoding message format. */
+function upgradeLegacyExit(
+  err: NonNullable<DiscoveredAgent["lastError"]>,
+): NonNullable<DiscoveredAgent["lastError"]> {
+  const legacy = parseLegacyExit(err.message);
+  if (!legacy) return err;
+  return {
+    ...err,
+    message: `agent exited: ${legacy.exit.summary}`,
+    details: {
+      ...(err.details ?? {}),
+      exitCode: legacy.code,
+      exitHex: legacy.exit.hex,
+      exitKind: legacy.exit.kind,
+      signal: legacy.signal,
+    },
+  };
 }
 
 function writeAtomic(file: string, content: string): void {
@@ -51,7 +71,9 @@ function loadState(dataRoot: string): void {
     if (!existsSync(stateFile)) return;
     const parsed = JSON.parse(readFileSync(stateFile, "utf8")) as PersistedAgentState;
     for (const id of parsed.probedOk ?? []) probedOk.add(id);
-    for (const [id, err] of Object.entries(parsed.errors ?? {})) runtimeErrors.set(id, err);
+    for (const [id, err] of Object.entries(parsed.errors ?? {})) {
+      runtimeErrors.set(id, upgradeLegacyExit(err));
+    }
   } catch {
     /* unreadable state starts fresh; re-verification will repopulate */
   }

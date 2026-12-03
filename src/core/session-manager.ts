@@ -10,6 +10,7 @@ import type { Logger } from "../logger.js";
 import { currentModelOf, type ModelRegistry } from "../compat/models.js";
 import type { SessionStore } from "../store/sessions.js";
 import { newId } from "../util/id.js";
+import { describeExit } from "../util/exit-code.js";
 import { nowIso } from "../util/time.js";
 import { AcpHost } from "./acp-host.js";
 import type { ApprovalBroker } from "./approval-broker.js";
@@ -598,14 +599,29 @@ export class SessionManager {
       seq: this.deps.bus.lastSeq(sessionId),
       lastActivity: nowIso(),
     });
+    // Windows reports NTSTATUS as a large unsigned int; decode it so the UI
+    // and API say "terminated externally" instead of a meaningless number.
+    const exit = describeExit(code, signal);
     this.deps.bus.emit(sessionId, {
       type: "session_closed",
-      data: { exitCode: code, signal, stderrTail },
+      data: {
+        exitCode: code,
+        exitHex: exit.hex,
+        exitKind: exit.kind,
+        signal,
+        stderrTail,
+      },
     });
     setAgentError(agentId, {
       code: "AGENT_ERROR",
-      message: `agent exited (code=${code}, signal=${signal})`,
-      details: { stderrTail },
+      message: `agent exited: ${exit.summary}`,
+      details: {
+        exitCode: code,
+        exitHex: exit.hex,
+        exitKind: exit.kind,
+        signal,
+        stderrTail,
+      },
     });
   }
 

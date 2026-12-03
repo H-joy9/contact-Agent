@@ -218,6 +218,10 @@ GET    /v1/sessions/{id}/transcript    历史事件（回放 / 审计）
 
 > 这是网关内部事件流，不是对话协议。OpenAI 与 A2A 都由它映射而来。
 
+Agent 进程异常退出时，`session_closed` 会带 `exitKind` / `exitHex`（例如
+`terminated` / `0x40010004`，表示被调试器、任务管理器或控制台关闭终止），
+Agent 的 `lastError.message` 也会给出同样的可读原因。
+
 ### 审批
 
 ```bash

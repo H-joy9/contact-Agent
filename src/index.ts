@@ -16,6 +16,10 @@ async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ signal }, "shutting down");
+  // Windows gives a closing console roughly 10s before it force-terminates us.
+  // Don't let one stuck agent keep the whole process alive past that window.
+  const force = setTimeout(() => process.exit(1), 8_000);
+  force.unref();
   try {
     await ctx.manager.closeAll();
   } catch {
@@ -26,8 +30,17 @@ async function shutdown(signal: string): Promise<void> {
   } catch {
     /* ignore */
   }
+  clearTimeout(force);
   process.exit(0);
 }
 
-process.on("SIGINT", () => void shutdown("SIGINT"));
-process.on("SIGTERM", () => void shutdown("SIGTERM"));
+// SIGINT/SIGTERM: Ctrl+C / process managers.
+// SIGHUP: the console window was closed (Windows).
+// SIGBREAK: Ctrl+Break / terminal close on some hosts.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
+  try {
+    process.on(signal, () => void shutdown(signal));
+  } catch {
+    /* not every platform knows every signal */
+  }
+}
