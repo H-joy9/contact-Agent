@@ -290,7 +290,9 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 | 目录 | 在该目录里按 catalog 的入口名查找；再找一层同名子目录（覆盖 `~/.qoder/bin/qodercli/qodercli.exe` 这类布局） |
 
 - 配置：`AGENT_GATEWAY_AGENT_PATHS`（`id=/abs/path,...`）或 `PUT /v1/agents/{id}/path`
-- **保存时就会解析**：解析不出可执行文件直接返回 400，不会存一个"看起来配好了"的死路径
+- **保存时就会验证**：先解析可执行文件，再真实启动一次并完成 ACP `initialize` + `session/new`
+  —— 解析不出或握手失败都直接返回 400，不会存一个"看起来配好了"的死路径
+  （脚本场景可以传 `verify: false` 跳过握手，只做解析）
 - 对 `npx` 类 Agent 指定本地路径后，不再追加 `-y package@version`，直接运行该文件
 - adapter 类（如 claude-acp，命令是 `node` + 脚本参数）指定目录只会替换宿主 runtime；
   想换 adapter 位置仍应改 `catalog/overrides.json`

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AppContext } from "../app.js";
 import { probeAgent } from "../core/acp-host.js";
 import { GatewayError } from "../core/errors.js";
+import { markProbedOk } from "../agents/discovery.js";
 import { resolveLaunch } from "../agents/launcher.js";
 import { normalizeUserPath, resolveUserOverride } from "../agents/resolve-command.js";
 import { getInstallJob, resolveInstallSpec, startInstall } from "../agents/installer.js";
@@ -102,6 +103,11 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
    * This is the escape hatch for agents installed somewhere discovery does not
    * look. The value lands in settings, so it survives restarts and applies to
    * launching as well as discovery.
+   *
+   * By default the path is verified with a real ACP handshake before it is
+   * saved: a file that exists but cannot speak ACP is a configuration error,
+   * and storing it would leave the agent looking configured but broken.
+   * `verify: false` skips the probe (scripted/offline setups).
    */
   app.put(ROUTES.agentPath, async (request) => {
     const { id } = request.params as { id: string };
@@ -109,8 +115,8 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
     if (!entry) throw new GatewayError("AGENT_NOT_FOUND", `unknown agent: ${id}`);
 
     const body = z
-      .object({ path: z.string().min(1).nullable() })
-      .parse(request.body ?? {}) as { path: string | null };
+      .object({ path: z.string().min(1).nullable(), verify: z.boolean().optional() })
+      .parse(request.body ?? {}) as { path: string | null; verify?: boolean };
 
     const next = { ...ctx.settings.get().agentPathOverrides };
     let resolvedPath: string | null = null;
@@ -142,6 +148,30 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
             hint: "pass the executable itself, or the directory that contains it",
           },
         );
+      }
+      // A file that resolves is not necessarily the agent: verify it actually
+      // completes an ACP handshake before persisting the override.
+      if (body.verify !== false) {
+        const launch = await resolveLaunch(entry, process.cwd(), {
+          dataRoot: ctx.config.dataDir,
+          overrides: { pathOverrides: { [id]: candidate } },
+        });
+        const probe = await probeAgent(launch, ctx.config.startTimeoutMs);
+        if (!probe.ok) {
+          throw new GatewayError(
+            "INVALID_REQUEST",
+            `the executable at this path failed the ACP handshake: ${probe.error ?? "no response"}`,
+            {
+              path: candidate,
+              resolvedPath: resolved.command,
+              stage: "probe",
+              ...(probe.stderrTail?.length ? { stderrTail: probe.stderrTail.slice(-5) } : {}),
+              hint: "point at the agent itself (not a wrapper), and make sure it can start",
+            },
+          );
+        }
+        markProbedOk(id);
+        ctx.models.refresh(id, probe.configOptions ?? []);
       }
       resolvedPath = resolved.command;
       next[id] = candidate;

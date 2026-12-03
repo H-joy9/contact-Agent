@@ -673,7 +673,8 @@ export function AgentsPage() {
                     </div>
                     <p className="muted small">
                       优先级最高，发现与启动同时生效；支持 exe、npm shim 或无扩展名脚本。
-                      给目录时会在其中（含同名子目录）查找该 Agent 的入口；留空保存等于清除。
+                      给目录时会在其中（含同名子目录）查找入口；保存时会实际启动并完成一次
+                      ACP 握手，验证失败不会保存。留空保存等于清除。
                     </p>
                   </>
                 )}
