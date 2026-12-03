@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { findExecutable, isWindows } from "../platform/paths.js";
+import { findExecutable } from "../platform/paths.js";
 import { nowIso } from "../util/time.js";
-import type { AgentEntry, DiscoveredAgent } from "./types.js";
+import { resolveCommand, type CommandOverrides } from "./resolve-command.js";
+import type { AgentEntry, AgentState, DiscoveredAgent } from "./types.js";
 
 const runtimeErrors = new Map<string, NonNullable<DiscoveredAgent["lastError"]>>();
 
@@ -125,84 +126,53 @@ export const KNOWN_CANDIDATES = [
   "pi",
 ];
 
-function resolveBundled(bin: string): string | null {
-  const base = path.join(process.cwd(), "node_modules", ".bin", bin);
-  const candidates = isWindows ? [base, `${base}.cmd`, `${base}.exe`] : [base];
-  return candidates.find((p) => existsSync(p)) ?? null;
-}
-
-function resolveBinary(id: string, bin: string, dataRoot: string): string | null {
-  const p = path.join(dataRoot, "agents", id, bin);
-  return existsSync(p) ? p : null;
-}
-
 function hasAllRequires(entry: AgentEntry): boolean {
   return (entry.requires ?? []).every((bin) => findExecutable(bin) !== null);
 }
 
+/**
+ * A command found in a user-configured extra directory is only *discovered* —
+ * it stays `unknown` until an ACP handshake proves it actually speaks ACP.
+ */
+function stateFor(via: string | undefined, id: string): AgentState {
+  if (via === undefined) return "not_installed";
+  if (via === "npx" || via === "extra") return probedOk.has(id) ? "ready" : "unknown";
+  return "ready";
+}
+
 export function discover(
   entries: AgentEntry[],
-  opts: { dataRoot?: string; includeUnsupported?: boolean } = {},
+  opts: {
+    dataRoot?: string;
+    includeUnsupported?: boolean;
+    overrides?: CommandOverrides;
+  } = {},
 ): DiscoveredAgent[] {
   const dataRoot = opts.dataRoot ?? path.join(process.cwd(), "data");
   loadState(dataRoot);
+  const extraDirs = opts.overrides?.extraDirs ?? [];
   const results: DiscoveredAgent[] = [];
 
   for (const entry of entries) {
-    let resolvedPath: string | undefined;
-    let discovered = false;
+    // One resolver for both discovery and launching: "shown as ready" and
+    // "can start" can no longer disagree.
+    const resolved = resolveCommand({ entry, dataRoot, overrides: opts.overrides });
+    // `npx` only proves that npx exists — its declared dependencies must be
+    // present too, and the package is only downloaded on first launch.
+    const discovered =
+      resolved !== null && (entry.launch.kind !== "npx" || hasAllRequires(entry));
 
-    switch (entry.launch.kind) {
-      case "bundled": {
-        const p = resolveBundled(entry.launch.bin ?? entry.id);
-        discovered = p !== null;
-        resolvedPath = p ?? undefined;
-        break;
-      }
-      case "npx": {
-        const npx = findExecutable("npx");
-        discovered = npx !== null && hasAllRequires(entry);
-        resolvedPath = npx ?? undefined;
-        break;
-      }
-      case "binary": {
-        // Preferred home is the gateway data dir; fall back to PATH because
-        // npm-installed CLIs (e.g. kimi.exe via @moonshot-ai/kimi-code) land there.
-        const p =
-          resolveBinary(entry.id, entry.launch.bin ?? entry.id, dataRoot) ??
-          findExecutable(entry.launch.bin ?? "") ??
-          findExecutable(entry.detect[0] ?? "");
-        discovered = p !== null;
-        resolvedPath = p ?? undefined;
-        break;
-      }
-      case "path": {
-        const p = findExecutable(entry.launch.bin ?? "");
-        discovered = p !== null;
-        resolvedPath = p ?? undefined;
-        break;
-      }
-    }
-
-    // `npx` only proves that npx exists — the package may need a network install
-    // on first run, so it is not "ready" until a probe confirms it. A recorded
-    // successful handshake (e.g. right after install) upgrades it to ready.
-    const state = discovered
-      ? entry.launch.kind === "npx"
-        ? probedOk.has(entry.id)
-          ? "ready"
-          : "unknown"
-        : "ready"
-      : "not_installed";
     results.push({
       id: entry.id,
       name: entry.name,
       entry,
       integrated: true,
       discovered,
-      state,
+      state: discovered ? stateFor(resolved?.via, entry.id) : "not_installed",
       source: entry.source,
-      path: resolvedPath,
+      path: discovered ? resolved?.command : undefined,
+      resolvedVia: discovered ? resolved?.via : undefined,
+      resolvedDir: discovered ? resolved?.hitDir : undefined,
       version: entry.launch.version,
       capabilities: entry.capabilities,
       lastError: runtimeErrors.get(entry.id) ?? null,
@@ -214,7 +184,7 @@ export function discover(
     const covered = new Set(entries.flatMap((e) => e.detect.map((d) => d.toLowerCase())));
     for (const name of KNOWN_CANDIDATES) {
       if (covered.has(name.toLowerCase())) continue;
-      const p = findExecutable(name);
+      const p = findExecutable(name, process.env, extraDirs);
       if (!p) continue;
       results.push({
         id: name,

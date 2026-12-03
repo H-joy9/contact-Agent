@@ -3,6 +3,9 @@ export type AgentStatus = "tested" | "listed";
 export type LaunchKind = "bundled" | "npx" | "binary" | "path";
 export type AgentState = "ready" | "not_installed" | "unsupported" | "unknown";
 
+/** Where a launchable command was found. */
+export type ResolveVia = "override" | "managed" | "path" | "extra" | "npx" | "bundled";
+
 /** How this agent can be installed on this machine, if we know a reliable way. */
 export type InstallSpec =
   | { kind: "npm"; package: string; version?: string }
@@ -59,6 +62,10 @@ export interface DiscoveredAgent {
   state: AgentState;
   source: AgentSource | null;
   path?: string;
+  /** How the launchable command was resolved (override / managed / path / extra / npx). */
+  resolvedVia?: ResolveVia;
+  /** Directory the command was found in — lets the UI say "from D:\tools". */
+  resolvedDir?: string;
   version?: string;
   capabilities?: AgentCapabilities;
   lastError?: { code: string; message: string; at: string; details?: Record<string, unknown> } | null;

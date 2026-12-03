@@ -49,12 +49,19 @@ export function platformDirs(env: NodeJS.ProcessEnv = process.env): string[] {
   return dirs;
 }
 
-export function searchPath(env: NodeJS.ProcessEnv = process.env): string {
+/**
+ * `extraDirs` are appended after PATH and the platform defaults, so a user
+ * directory can add missing tools but never shadow a system command.
+ */
+export function searchPath(
+  env: NodeJS.ProcessEnv = process.env,
+  extraDirs: string[] = [],
+): string {
   const raw = env.PATH ?? env.Path ?? "";
   const parts = raw.split(path.delimiter).filter(Boolean);
   const seen = new Set<string>();
   const all: string[] = [];
-  for (const dir of [...parts, ...platformDirs(env)]) {
+  for (const dir of [...parts, ...platformDirs(env), ...extraDirs]) {
     const key = isWindows ? dir.toLowerCase() : dir;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -88,7 +95,11 @@ function safeRealpath(p: string): string {
   }
 }
 
-export function findExecutable(bin: string, env: NodeJS.ProcessEnv = process.env): string | null {
+export function findExecutable(
+  bin: string,
+  env: NodeJS.ProcessEnv = process.env,
+  extraDirs: string[] = [],
+): string | null {
   const expanded = expandHome(bin);
   const looksLikePath =
     path.isAbsolute(expanded) || expanded.includes("/") || (isWindows && expanded.includes("\\"));
@@ -97,7 +108,7 @@ export function findExecutable(bin: string, env: NodeJS.ProcessEnv = process.env
     return isExecutable(expanded) ? safeRealpath(expanded) : null;
   }
 
-  for (const dir of searchPath(env).split(path.delimiter).filter(Boolean)) {
+  for (const dir of searchPath(env, extraDirs).split(path.delimiter).filter(Boolean)) {
     for (const name of executableCandidates(expanded, env)) {
       const candidate = path.join(dir, name);
       if (isExecutable(candidate)) return safeRealpath(candidate);

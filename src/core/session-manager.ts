@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Config } from "../config.js";
 import type { AgentEntry } from "../agents/types.js";
 import { resolveLaunch } from "../agents/launcher.js";
+import type { CommandOverrides } from "../agents/resolve-command.js";
 import { clearAgentError, markProbedOk, setAgentError } from "../agents/discovery.js";
 import { recordPid, unrecordPid } from "../agents/pids.js";
 import type { Logger } from "../logger.js";
@@ -25,6 +26,8 @@ export interface SessionManagerDeps {
   approval: ApprovalBroker;
   models: ModelRegistry;
   log: Logger;
+  /** Runtime search roots / per-agent path overrides (see GatewaySettings). */
+  commandOverrides?: () => CommandOverrides;
 }
 
 interface LiveSession {
@@ -194,7 +197,10 @@ export class SessionManager {
     opts: { additionalDirectories?: string[]; loadAgentSessionId?: string },
   ): Promise<{ host: AcpHost; unsub: () => void; configOptions: Record<string, unknown>[] }> {
     const workspace = meta.cwd;
-    const launch = await resolveLaunch(entry, workspace, { dataRoot: this.deps.config.dataDir });
+    const launch = await resolveLaunch(entry, workspace, {
+      dataRoot: this.deps.config.dataDir,
+      overrides: this.deps.commandOverrides?.(),
+    });
 
     const host = new AcpHost({
       launch,
