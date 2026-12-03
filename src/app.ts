@@ -29,6 +29,8 @@ export interface AppContext {
   settings: SettingsStore;
   /** Cached discovery; pass `{ refresh: true }` to force a filesystem rescan. */
   discover: (opts?: { refresh?: boolean }) => DiscoveredAgent[];
+  /** Drop the discovery cache (e.g. after the search roots changed). */
+  invalidateDiscovery: () => void;
 }
 
 export function createContext(config: Config, log: Logger): AppContext {
@@ -97,13 +99,28 @@ export function createContext(config: Config, log: Logger): AppContext {
   });
 
   const models = new ModelRegistry(config.dataDir);
-  const manager = new SessionManager({ config, catalog, bus, store, approval, models, log });
-  const tasks = new A2ATaskStore(config.dataDir);
-  // Runtime settings (approval policy) — env seeds the initial value, the UI
-  // can change it and the change survives restarts.
+  // Runtime settings (approval policy, agent search roots) — env seeds the
+  // initial value; anything saved from the UI wins across restarts.
   const settings = new SettingsStore(config.dataDir, {
     defaultApproval: config.defaultApproval,
+    agentDirs: config.agentDirs,
+    agentPathOverrides: config.agentPathOverrides,
   });
+  const commandOverrides = (): { extraDirs: string[]; pathOverrides: Record<string, string> } => {
+    const current = settings.get();
+    return { extraDirs: current.agentDirs, pathOverrides: current.agentPathOverrides };
+  };
+  const manager = new SessionManager({
+    config,
+    catalog,
+    bus,
+    store,
+    approval,
+    models,
+    log,
+    commandOverrides,
+  });
+  const tasks = new A2ATaskStore(config.dataDir);
 
   // Discovery is a filesystem scan (PATH lookups for every entry): measured
   // ~600ms on a busy Windows PATH. Cache it briefly; explicit rescans pass
@@ -116,13 +133,17 @@ export function createContext(config: Config, log: Logger): AppContext {
     if (!opts.refresh && discoveryCache && now - discoveryCacheAt < DISCOVERY_TTL_MS) {
       return discoveryCache;
     }
-    discoveryCache = discover(catalog, { dataRoot: config.dataDir });
+    discoveryCache = discover(catalog, {
+      dataRoot: config.dataDir,
+      overrides: commandOverrides(),
+    });
     discoveryCacheAt = now;
     return discoveryCache;
   };
-  onAgentStateChange(() => {
+  const invalidateDiscovery = (): void => {
     discoveryCache = null;
-  });
+  };
+  onAgentStateChange(invalidateDiscovery);
 
   const context: AppContext = {
     config,
@@ -137,6 +158,7 @@ export function createContext(config: Config, log: Logger): AppContext {
     settings,
     a2a: undefined as unknown as A2AExecutor,
     discover: discoverCached,
+    invalidateDiscovery,
   };
 
   context.a2a = new A2AExecutor(context, tasks);

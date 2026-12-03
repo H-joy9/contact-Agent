@@ -117,6 +117,7 @@ Base URL：`http://127.0.0.1:8787`
 | `GET /v1/sessions/{id}/events` | 实时订阅（旁听已有会话 / Last-Event-ID 重连） |
 | `GET/POST /v1/sessions/{id}/config` | 会话配置（模型 / 模式 / 推理力度） |
 | `POST /v1/agents/{id}/models/refresh` | 重新读取该 Agent 的模型清单（优先复用活跃会话，否则起一次临时 ACP 会话） |
+| `PUT /v1/agents/{id}/path` | 指定该 Agent 的可执行文件（`{"path":"..."}`，`null` 清除）；立即生效 |
 | `GET /v1/sessions/{id}/approvals` | 查询未决审批 |
 | `DELETE /v1/sessions/{id}` | 销毁会话（杀 Agent 进程树） |
 
@@ -278,6 +279,18 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 
 > `npx` 条目之所以不算 `ready`：`npx` 只证明 npx 存在，不证明包已安装。把它们标成"可用"会误导调用方。
 
+### 自定义探测目录
+
+默认只在 `PATH` 和一组平台目录里找可执行文件。装在别处的 Agent 有两种补法：
+
+| 方式 | 配置 | 说明 |
+|---|---|---|
+| 追加搜索目录 | `AGENT_GATEWAY_AGENT_DIRS`（`path.delimiter` 分隔）或 `PATCH /v1/settings {"agentDirs":[...]}` | 追加在 `PATH` 与平台目录**之后**，只补充、不遮蔽系统命令；命中的条目先标 `unknown`，握手成功才转 `ready` |
+| 指定单个 Agent | `AGENT_GATEWAY_AGENT_PATHS`（`id=/abs/path,...`）或 `PUT /v1/agents/{id}/path` | 优先级最高，发现和启动同时生效 |
+
+`GET /v1/agents` 会为每条返回 `resolvedVia`（`override` / `managed` / `path` / `extra` / `npx` / `bundled`）
+和 `resolvedDir`，便于判断"它到底是从哪找到的"。`npx` 类 Agent 不受目录配置影响——包由 npx 自己解析下载。
+
 ---
 
 ## 配置
@@ -292,6 +305,8 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 | `AGENT_GATEWAY_START_TIMEOUT_MS` | `20000` | Agent 启动超时 |
 | `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（满载时淘汰 LRU 空闲会话） |
 | `AGENT_GATEWAY_EVICT_IDLE` | `true` | 满载时是否淘汰最久未使用的空闲会话；关闭则返回 429 |
+| `AGENT_GATEWAY_AGENT_DIRS` | 空 | 额外 Agent 搜索目录（`path.delimiter` 分隔，排在 PATH 之后） |
+| `AGENT_GATEWAY_AGENT_PATHS` | 空 | 指定 Agent 可执行文件（`id=/abs/path,...`，优先级最高） |
 | `AGENT_GATEWAY_ALLOW_PROBE` | `false` | 允许 `?deep=true` 主动探测 |
 | `AGENT_GATEWAY_CATALOG` | 内置 | 自定义 catalog 快照路径 |
 | `AGENT_GATEWAY_WEB_ROOT` | `web/dist` | 前端静态目录 |
@@ -303,7 +318,7 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 ```bash
 npm run typecheck
 npm run typecheck:web
-npm test                 # 58 个测试：路径、catalog、归一化、审批、状态机、e2e、双协议
+npm test                 # 89 个测试：路径、catalog、Agent 解析/发现、归一化、审批、状态机、e2e、双协议
 npm run test:e2e         # 11 个端到端用例（OpenAI 兼容）
 npm run test:protocols   # 22 个双协议用例（OpenAI + A2A，含扩展协商与 tasks/list）
 ```

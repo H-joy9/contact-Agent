@@ -4,6 +4,7 @@ export const ROUTES = {
   agents: "/v1/agents",
   agent: "/v1/agents/:id",
   agentModelsRefresh: "/v1/agents/:id/models/refresh",
+  agentPath: "/v1/agents/:id/path",
 
   /** OpenAI-compatible conversation surface. */
   chatCompletions: "/v1/chat/completions",

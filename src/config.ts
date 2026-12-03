@@ -29,6 +29,14 @@ const ConfigSchema = z.object({
   allowProbe: z.boolean().default(false),
   maxBufferEvents: z.coerce.number().int().positive().default(10_000),
   maxBufferBytes: z.coerce.number().int().positive().default(8 * 1024 * 1024),
+  /**
+   * Extra directories appended to the agent search path. They are searched
+   * after PATH and the platform defaults, so they can add tools but never
+   * shadow a system command.
+   */
+  agentDirs: z.array(z.string()).default([]),
+  /** agentId → absolute executable path. Highest-priority resolution. */
+  agentPathOverrides: z.record(z.string(), z.string()).default({}),
   logLevel: z.string().default("info"),
   catalogPath: z.string().optional(),
   webRoot: z.string().optional(),
@@ -39,6 +47,20 @@ export type Config = z.infer<typeof ConfigSchema>;
 function bool(value: string | undefined, fallback = false): boolean {
   if (value === undefined) return fallback;
   return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
+}
+
+/** `id=/abs/path,id=/abs/path` — commas separate entries, not paths. */
+function parseAgentPaths(raw: string | undefined): Record<string, string> {
+  if (!raw) return {};
+  const out: Record<string, string> = {};
+  for (const pair of raw.split(",")) {
+    const at = pair.indexOf("=");
+    if (at <= 0) continue;
+    const id = pair.slice(0, at).trim();
+    const value = pair.slice(at + 1).trim();
+    if (id && value) out[id] = value;
+  }
+  return out;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -60,6 +82,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowProbe: bool(env.AGENT_GATEWAY_ALLOW_PROBE),
     maxBufferEvents: env.AGENT_GATEWAY_MAX_BUFFER_EVENTS,
     maxBufferBytes: env.AGENT_GATEWAY_MAX_BUFFER_BYTES,
+    agentDirs: (env.AGENT_GATEWAY_AGENT_DIRS ?? "")
+      .split(path.delimiter)
+      .map((dir) => dir.trim())
+      .filter(Boolean),
+    agentPathOverrides: parseAgentPaths(env.AGENT_GATEWAY_AGENT_PATHS),
     logLevel: env.AGENT_GATEWAY_LOG_LEVEL || "info",
     catalogPath: env.AGENT_GATEWAY_CATALOG || undefined,
     webRoot: env.AGENT_GATEWAY_WEB_ROOT || undefined,

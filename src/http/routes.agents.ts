@@ -1,3 +1,5 @@
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { AppContext } from "../app.js";
@@ -12,6 +14,15 @@ const querySchema = z.object({
   refresh: z.enum(["true", "false"]).optional(),
   deep: z.enum(["true", "false"]).optional(),
 });
+
+/** Runtime search roots / path overrides, shared by discovery and launching. */
+function commandOverrides(ctx: AppContext): {
+  extraDirs: string[];
+  pathOverrides: Record<string, string>;
+} {
+  const settings = ctx.settings.get();
+  return { extraDirs: settings.agentDirs, pathOverrides: settings.agentPathOverrides };
+}
 
 export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get(ROUTES.agents, async (request) => {
@@ -31,6 +42,7 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
           try {
             const launch = await resolveLaunch(agent.entry, process.cwd(), {
               dataRoot: ctx.config.dataDir,
+              overrides: commandOverrides(ctx),
             });
             const result = await probeAgent(launch, ctx.config.startTimeoutMs);
             // A deep check is a real ACP handshake, so its configOptions are
@@ -90,6 +102,45 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
   });
 
   /**
+   * Pins an agent to a specific executable (`path: null` clears it).
+   *
+   * This is the escape hatch for agents installed somewhere discovery does not
+   * look. The value lands in settings, so it survives restarts and applies to
+   * launching as well as discovery.
+   */
+  app.put(ROUTES.agentPath, async (request) => {
+    const { id } = request.params as { id: string };
+    const entry = ctx.catalog.find((agent) => agent.id === id);
+    if (!entry) throw new GatewayError("AGENT_NOT_FOUND", `unknown agent: ${id}`);
+
+    const body = z
+      .object({ path: z.string().min(1).nullable() })
+      .parse(request.body ?? {}) as { path: string | null };
+
+    const next = { ...ctx.settings.get().agentPathOverrides };
+    if (body.path === null) {
+      delete next[id];
+    } else {
+      if (!path.isAbsolute(body.path)) {
+        throw new GatewayError("INVALID_REQUEST", "path must be absolute", { path: body.path });
+      }
+      if (!existsSync(body.path) || !statSync(body.path).isFile()) {
+        throw new GatewayError("INVALID_REQUEST", "path does not point to a file", {
+          path: body.path,
+        });
+      }
+      next[id] = body.path;
+    }
+
+    const settings = ctx.settings.update({ agentPathOverrides: next });
+    ctx.invalidateDiscovery();
+    return {
+      settings,
+      agent: ctx.discover().find((agent) => agent.id === id) ?? null,
+    };
+  });
+
+  /**
    * Explicitly re-reads an agent's model list.
    *
    * Cache-first: a live session already holds the freshest `configOptions`,
@@ -107,11 +158,12 @@ export function registerAgentRoutes(app: FastifyInstance, ctx: AppContext): void
       return { agentId: id, models: ctx.models.modelsOf(id), source: "live" as const };
     }
 
-    const launch = await resolveLaunch(entry, process.cwd(), { dataRoot: ctx.config.dataDir }).catch(
-      (err: Error) => {
-        throw new GatewayError("AGENT_NOT_READY", err.message, { agent: id });
-      },
-    );
+    const launch = await resolveLaunch(entry, process.cwd(), {
+      dataRoot: ctx.config.dataDir,
+      overrides: commandOverrides(ctx),
+    }).catch((err: Error) => {
+      throw new GatewayError("AGENT_NOT_READY", err.message, { agent: id });
+    });
 
     const probe = await probeAgent(launch, ctx.config.startTimeoutMs);
     if (!probe.ok) {
