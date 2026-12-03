@@ -78,6 +78,21 @@ export type ApprovalMode = "ask" | "allow_once" | "deny";
 
 export interface GatewaySettings {
   defaultApproval: ApprovalMode;
+  /** Extra directories searched after PATH and the platform defaults. */
+  agentDirs: string[];
+  /** agentId → absolute executable path (highest priority). */
+  agentPathOverrides: Record<string, string>;
+}
+
+/** Pin an agent to a specific executable; `null` clears the override. */
+export function setAgentPath(
+  id: string,
+  path: string | null,
+): Promise<{ agent: AgentInfo | null; settings: GatewaySettings }> {
+  return api<{ agent: AgentInfo | null; settings: GatewaySettings }>(
+    `/v1/agents/${encodeURIComponent(id)}/path`,
+    { method: "PUT", body: JSON.stringify({ path }) },
+  );
 }
 
 export function getSettings(): Promise<GatewaySettings> {
