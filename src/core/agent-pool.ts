@@ -140,6 +140,9 @@ export class AgentProcessPool {
     const victims: PoolEntry[] = [];
     for (const entry of this.entries.values()) {
       if (!entry.shared || entry.disposing) continue;
+      // A connection still initializing has no sessions yet but must not be
+      // reaped out from under the acquire that is waiting on it.
+      if (entry.connection.state === "starting") continue;
       if (entry.connection.sessionCount > 0) continue;
       if (!force) {
         if (this.opts.idleMs <= 0) continue;

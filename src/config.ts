@@ -32,7 +32,7 @@ const ConfigSchema = z.object({
    *   on   — reuse every agent (experimental)
    *   off  — one process per session (previous behaviour)
    */
-  multiplex: z.enum(["auto", "on", "off"]).default("off"),
+  multiplex: z.enum(["auto", "on", "off"]).default("auto"),
   /** Partition shared processes per workspace instead of per agent. */
   poolByWorkspace: z.boolean().default(false),
   /** Reap a shared agent process after this much idle time (0 = never). */
@@ -93,7 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.AGENT_GATEWAY_MULTIPLEX === "on" ||
       env.AGENT_GATEWAY_MULTIPLEX === "off"
         ? env.AGENT_GATEWAY_MULTIPLEX
-        : "off",
+        : "auto",
     poolByWorkspace: bool(env.AGENT_GATEWAY_POOL_BY_WORKSPACE),
     agentIdleMs: env.AGENT_GATEWAY_AGENT_IDLE_MS,
     maxAgentProcesses: env.AGENT_GATEWAY_MAX_AGENT_PROCESSES,

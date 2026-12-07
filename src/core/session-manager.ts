@@ -145,7 +145,7 @@ export class SessionManager {
     return dir;
   }
 
-  /** Count of currently-running agent processes (capacity check). */
+  /** Count of live sessions (the capacity limit is session-based). */
   get activeCount(): number {
     return this.live.size;
   }
@@ -347,11 +347,15 @@ export class SessionManager {
         err instanceof GatewayError
           ? err
           : new GatewayError("ADAPTER_START_FAILED", (err as Error).message, { stage: "unknown" });
-      setAgentError(entry.id, {
-        code: gatewayError.code,
-        message: gatewayError.message,
-        details: gatewayError.details,
-      });
+      // Only blame the agent when no healthy connection is left; one bad
+      // session/new on a shared process is a session error, not an agent error.
+      if (!process.alive) {
+        setAgentError(entry.id, {
+          code: gatewayError.code,
+          message: gatewayError.message,
+          details: gatewayError.details,
+        });
+      }
       throw gatewayError;
     }
   }
@@ -522,6 +526,7 @@ export class SessionManager {
       live.finishTurn = undefined;
       this.deps.approval.cancelAll("turn-end", sessionId);
       live.turnId = undefined;
+      live.session.turnId = undefined;
       if (this.live.get(sessionId) === live && !live.closing) {
         this.setState(live, "ready");
         this.deps.store.patch(sessionId, {
@@ -567,8 +572,10 @@ export class SessionManager {
   }
 
   /**
-   * Stop a running session's agent process, keeping its archive record.
+   * Stop a running session, keeping its archive record.
    *
+   * Detaches only this session; when the agent is multiplexed the shared
+   * process stays alive for the other sessions (and the idle TTL).
    * `close()` alone is ambiguous (it deletes stored-but-idle records), so the
    * UI's "close process" action needs an explicit live-only verb.
    */
@@ -670,10 +677,14 @@ export class SessionManager {
   }
 
   liveConfigOptionsOf(agentId: string): Record<string, unknown>[] | null {
+    // Several sessions of one agent can be live; prefer the most recently
+    // used, so model refresh does not read a stale workspace's options.
+    let best: LiveSession | null = null;
     for (const live of this.live.values()) {
-      if (live.meta.agentId === agentId) return live.configOptions;
+      if (live.meta.agentId !== agentId) continue;
+      if (!best || live.lastUsedAt > best.lastUsedAt) best = live;
     }
-    return null;
+    return best?.configOptions ?? null;
   }
 
   async setConfigOption(
@@ -699,13 +710,9 @@ export class SessionManager {
 
   /** Close every live session (gateway shutdown). */
   async closeAll(): Promise<void> {
-    for (const id of [...this.live.keys()]) {
-      try {
-        await this.close(id);
-      } catch {
-        /* keep closing the rest */
-      }
-    }
+    // Parallel: session/close can take up to 2s each, and the console-close
+    // path only has a few seconds before the platform force-terminates us.
+    await Promise.allSettled([...this.live.keys()].map((id) => this.close(id)));
     await this.pool.shutdown();
   }
 

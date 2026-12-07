@@ -46,8 +46,8 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: AppContext): vo
     return { ok: true };
   });
 
-  // Stops the agent process but keeps the record (contrast: DELETE removes a
-  // non-live record entirely).
+  // Stops this session's agent work but keeps the record (contrast: DELETE
+  // removes a non-live record entirely). A shared agent process stays alive.
   app.post(ROUTES.closeSession, async (request, reply) => {
     const { id } = request.params as { id: string };
     await ctx.manager.closeLive(id);

@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { createContext, type AppContext } from "../src/app.js";
+import { killTreeByPid } from "../src/agents/pids.js";
 import type { Config } from "../src/config.js";
 import { buildServer } from "../src/http/server.js";
 import { createLogger } from "../src/logger.js";
@@ -150,6 +151,10 @@ describe("agent process pooling", () => {
     assert.equal(ctx.manager.processCount, 1);
     assert.equal(ctx.manager.statusOf("pool-good-1")?.state, "ready");
 
+    // One bad session must not mark the whole agent as broken.
+    const mock = ctx.discover({ refresh: true }).find((agent) => agent.id === "mock");
+    assert.equal(mock?.lastError, null);
+
     const afterFailure = await chat(base, "pool-good-1", "still works");
     assert.equal(afterFailure.status, 200);
   });
@@ -169,6 +174,45 @@ describe("agent process pooling", () => {
 
     await waitFor(() => ctx.manager.processCount === 0, 4_000);
     assert.equal(pidRecords(dataDir).length, 0);
+  });
+
+  it("closes every session bound to a crashed process and settles in-flight turns", async () => {
+    const dataDir = path.join(root, "crash");
+    const { ctx, base } = await startServer(makeConfig(dataDir, { multiplex: "auto" }));
+
+    await chat(base, "pool-crash-1", "hello");
+    await chat(base, "pool-crash-2", "hello");
+    assert.equal(ctx.manager.processCount, 1);
+
+    // Park a turn on an approval, then kill the shared process underneath it.
+    const handle = ctx.manager.beginPrompt("pool-crash-1", "park on approval");
+    await waitFor(() => ctx.manager.statusOf("pool-crash-1")?.state === "waiting_approval");
+
+    const pid = pidRecords(dataDir)[0]?.pid;
+    assert.ok(pid, "shared process pid must be recorded");
+    killTreeByPid(pid);
+
+    await Promise.race([
+      handle.done,
+      sleep(3_000).then(() => {
+        throw new Error("in-flight turn did not settle after the process died");
+      }),
+    ]);
+
+    await waitFor(() => ctx.manager.processCount === 0);
+    assert.equal(ctx.store.get("pool-crash-1")?.state, "dead");
+    assert.equal(ctx.store.get("pool-crash-2")?.state, "dead");
+    assert.equal(pidRecords(dataDir).length, 0);
+
+    for (const id of ["pool-crash-1", "pool-crash-2"]) {
+      const closed = ctx.bus.history(id).some((event) => event.type === "session_closed");
+      assert.ok(closed, `${id} must receive session_closed`);
+    }
+
+    // A dead session resumes on a fresh process, starting with a clean pool.
+    const resumed = await chat(base, "pool-crash-1", "back again");
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+    assert.equal(ctx.manager.processCount, 1);
   });
 
   it("keeps one process per session when multiplexing is off", async () => {
