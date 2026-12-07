@@ -1,25 +1,50 @@
 #!/usr/bin/env node
 // A deterministic ACP agent for tests. Speaks newline-delimited JSON-RPC over stdio.
+//
+// Sessions are keyed by ACP session id, so one process can serve several
+// concurrently — the same shape codex/qoder expose — which lets the gateway's
+// multiplexing path be tested without a real vendor agent.
 import readline from "node:readline";
 
-const SESSION_ID = "mock-session-1";
 const out = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const respond = (id, result) => out({ jsonrpc: "2.0", id, result });
 const fail = (id, code, message) => out({ jsonrpc: "2.0", id, error: { code, message } });
 
 let nextRequestId = 1000;
-let sessionId = SESSION_ID;
-let currentModel = "mock-fast";
+let nextSessionSeq = 1;
 
-/** Mirrors a real ACP agent: configOptions describe the live session state. */
-function modelConfig() {
+/** Live sessions. `active` is the in-flight prompt, if any. */
+const sessions = new Map(); // acpSessionId -> { model, active }
+/** Sessions closed (or loaded by id) that `session/load` can restore. */
+const archived = new Map(); // acpSessionId -> { model }
+
+function newSessionId() {
+  // PID keeps ids unique across process restarts within the same test run.
+  return `mock-${process.pid}-${nextSessionSeq++}`;
+}
+
+function stateOf(sessionId) {
+  return sessions.get(sessionId) ?? archived.get(sessionId);
+}
+
+function createState(sessionId, seed) {
+  const state = { model: seed?.model ?? "mock-fast", active: undefined };
+  sessions.set(sessionId, state);
+  archived.delete(sessionId);
+  return state;
+}
+
+/** Mirrors a real ACP agent: configOptions describe that session's state. */
+function modelConfig(sessionId) {
+  const state = stateOf(sessionId);
+  const currentValue = state?.model ?? "mock-fast";
   return [
     {
       id: "model",
       name: "Model",
       category: "model",
       type: "select",
-      currentValue: currentModel,
+      currentValue,
       options: [
         { value: "mock-fast", name: "Mock Fast", description: "fastest" },
         { value: "mock-pro", name: "Mock Pro", description: "most capable" },
@@ -27,10 +52,10 @@ function modelConfig() {
     },
   ];
 }
-const pendingPermissions = new Map(); // requestId -> resolve
-const activePrompts = new Map(); // sessionId -> { requestId, permissionId, cancelled }
 
-function sendUpdate(update) {
+const pendingPermissions = new Map(); // requestId -> resolve
+
+function sendUpdate(sessionId, update) {
   out({
     jsonrpc: "2.0",
     method: "session/update",
@@ -38,11 +63,11 @@ function sendUpdate(update) {
   });
 }
 
-function sendChunk(kind, text) {
-  sendUpdate({ sessionUpdate: kind, content: { type: "text", text } });
+function sendChunk(sessionId, kind, text) {
+  sendUpdate(sessionId, { sessionUpdate: kind, content: { type: "text", text } });
 }
 
-function requestPermission(toolCall, options) {
+function requestPermission(sessionId, toolCall, options) {
   const id = String(nextRequestId++);
   const promise = new Promise((resolve) => pendingPermissions.set(id, resolve));
   out({
@@ -55,16 +80,22 @@ function requestPermission(toolCall, options) {
 }
 
 async function handlePrompt(message) {
+  const sessionId = message.params?.sessionId;
+  const state = sessions.get(sessionId);
+  if (!state) {
+    fail(message.id, -32602, `unknown session: ${sessionId}`);
+    return;
+  }
+
   const prompt = Array.isArray(message.params?.prompt) ? message.params.prompt : [];
   const text = prompt.map((block) => block?.text ?? "").join("");
-  const active = activePrompts.get(sessionId);
-  if (active) active.requestId = message.id;
+  state.active = { requestId: message.id, cancelled: false };
 
   // Two chunks, like a real streaming agent: exercises delta accumulation.
-  sendChunk("agent_message_chunk", "收到: ");
-  sendChunk("agent_message_chunk", text);
-  sendChunk("agent_thought_chunk", "分析请求中…");
-  sendUpdate({
+  sendChunk(sessionId, "agent_message_chunk", "收到: ");
+  sendChunk(sessionId, "agent_message_chunk", text);
+  sendChunk(sessionId, "agent_thought_chunk", "分析请求中…");
+  sendUpdate(sessionId, {
     sessionUpdate: "tool_call",
     toolCallId: "tc-1",
     title: "Write demo.txt",
@@ -74,6 +105,7 @@ async function handlePrompt(message) {
   });
 
   const { id: permissionId, promise } = requestPermission(
+    sessionId,
     {
       toolCallId: "tc-1",
       title: "Write demo.txt",
@@ -87,45 +119,46 @@ async function handlePrompt(message) {
     ],
   );
 
-  if (active) active.permissionId = permissionId;
+  state.active.permissionId = permissionId;
 
   const decision = await promise;
   pendingPermissions.delete(permissionId);
-  if (active) active.permissionId = undefined;
+  state.active.permissionId = undefined;
 
-  if (active?.cancelled) return;
+  if (state.active?.cancelled) return;
 
   const selected =
     decision?.outcome?.outcome === "selected" ? String(decision.outcome.optionId) : "";
 
   if (!selected || selected.startsWith("reject")) {
-    sendUpdate({
+    sendUpdate(sessionId, {
       sessionUpdate: "tool_call_update",
       toolCallId: "tc-1",
       status: "failed",
       content: [{ type: "content", content: { type: "text", text: "rejected" } }],
     });
-    sendChunk("agent_message_chunk", "已取消该操作。");
+    sendChunk(sessionId, "agent_message_chunk", "已取消该操作。");
     respond(message.id, { stopReason: "end_turn" });
-    activePrompts.delete(sessionId);
+    state.active = undefined;
     return;
   }
 
-  sendUpdate({
+  sendUpdate(sessionId, {
     sessionUpdate: "tool_call_update",
     toolCallId: "tc-1",
     status: "completed",
     content: [{ type: "diff", path: "demo.txt", oldText: "", newText: "hello\n" }],
   });
-  sendChunk("agent_message_chunk", "完成。");
-  sendUpdate({ sessionUpdate: "usage_update", used: 42, size: 1000 });
+  sendChunk(sessionId, "agent_message_chunk", "完成。");
+  sendUpdate(sessionId, { sessionUpdate: "usage_update", used: 42, size: 1000 });
   respond(message.id, { stopReason: "end_turn" });
-  activePrompts.delete(sessionId);
+  state.active = undefined;
 }
 
 function handleCancel(message) {
-  const target = message.params?.sessionId ?? sessionId;
-  const active = activePrompts.get(target);
+  const sessionId = message.params?.sessionId;
+  const state = sessions.get(sessionId);
+  const active = state?.active;
   if (!active) return;
 
   active.cancelled = true;
@@ -134,9 +167,9 @@ function handleCancel(message) {
     pendingPermissions.delete(active.permissionId);
     resolve?.({ outcome: { outcome: "cancelled" } });
   }
-  sendChunk("agent_message_chunk", "已取消。");
+  sendChunk(sessionId, "agent_message_chunk", "已取消。");
   respond(active.requestId, { stopReason: "cancelled" });
-  activePrompts.delete(target);
+  state.active = undefined;
 }
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -168,13 +201,15 @@ rl.on("line", (line) => {
           sessionList: false,
           sessionFork: false,
           sessionResume: true,
+          sessionCapabilities: { close: {} },
         },
         authMethods: [],
       });
       return;
 
-    case "session/new":
-      sessionId = SESSION_ID;
+    case "session/new": {
+      const sessionId = newSessionId();
+      createState(sessionId);
       respond(message.id, {
         sessionId,
         modes: {
@@ -184,34 +219,45 @@ rl.on("line", (line) => {
             { id: "plan", name: "Plan" },
           ],
         },
-        configOptions: modelConfig(),
+        configOptions: modelConfig(sessionId),
       });
       return;
+    }
 
     case "session/set_config_option": {
-      const { configId, value } = message.params ?? {};
+      const { sessionId, configId, value } = message.params ?? {};
+      const state = sessions.get(sessionId);
+      if (!state) {
+        fail(message.id, -32602, `unknown session: ${sessionId}`);
+        return;
+      }
       if (configId === "model") {
-        currentModel = String(value);
-        respond(message.id, { configOptions: modelConfig() });
+        state.model = String(value);
+        respond(message.id, { configOptions: modelConfig(sessionId) });
       } else {
         fail(message.id, -32602, `unknown configId: ${configId}`);
       }
       return;
     }
 
-    case "session/load":
-      sessionId = message.params?.sessionId ?? SESSION_ID;
-      // session/load returns the session's config too (ACP LoadSessionResponse);
-      // the gateway relies on it to keep `model` working after a resume.
-      respond(message.id, { configOptions: modelConfig() });
+    case "session/load": {
+      const sessionId = message.params?.sessionId;
+      if (sessions.has(sessionId)) {
+        // Already live (e.g. close was skipped): report its state instead of
+        // failing the way a real agent would with "already exists".
+        respond(message.id, { configOptions: modelConfig(sessionId) });
+        return;
+      }
+      createState(sessionId, archived.get(sessionId));
+      // The gateway relies on config coming back to keep `model` working.
+      respond(message.id, { configOptions: modelConfig(sessionId) });
       return;
+    }
 
     case "session/prompt": {
-      const target = message.params?.sessionId ?? sessionId;
-      activePrompts.set(target, { requestId: message.id, cancelled: false });
+      const sessionId = message.params?.sessionId;
       handlePrompt(message).catch((err) => {
         fail(message.id, -32000, String(err?.message ?? err));
-        activePrompts.delete(target);
       });
       return;
     }
@@ -220,9 +266,16 @@ rl.on("line", (line) => {
       handleCancel(message);
       return;
 
-    case "session/close":
+    case "session/close": {
+      const sessionId = message.params?.sessionId;
+      const state = sessions.get(sessionId);
+      if (state) {
+        archived.set(sessionId, { model: state.model });
+        sessions.delete(sessionId);
+      }
       respond(message.id, {});
       return;
+    }
 
     case "session/set_mode":
       respond(message.id, {});

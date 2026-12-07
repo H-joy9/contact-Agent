@@ -12,7 +12,7 @@ import type { SessionStore } from "../store/sessions.js";
 import { newId } from "../util/id.js";
 import { describeExit } from "../util/exit-code.js";
 import { nowIso } from "../util/time.js";
-import { AcpHost } from "./acp-host.js";
+import { AgentConnection, AgentSession } from "./acp-host.js";
 import type { ApprovalBroker } from "./approval-broker.js";
 import { GatewayError, toGatewayError } from "./errors.js";
 import type { EventBus } from "./event-bus.js";
@@ -33,7 +33,8 @@ export interface SessionManagerDeps {
 
 interface LiveSession {
   meta: SessionMeta;
-  host: AcpHost;
+  process: AgentConnection;
+  session: AgentSession;
   turnId?: string;
   /** Ends the current turn exactly once (prompt settled, close or exit). */
   finishTurn?: (stopReason: string) => void;
@@ -221,49 +222,54 @@ export class SessionManager {
     entry: AgentEntry,
     meta: SessionMeta,
     opts: { additionalDirectories?: string[]; loadAgentSessionId?: string },
-  ): Promise<{ host: AcpHost; unsub: () => void; configOptions: Record<string, unknown>[] }> {
+  ): Promise<void> {
     const workspace = meta.cwd;
     const launch = await resolveLaunch(entry, workspace, {
       dataRoot: this.deps.config.dataDir,
       overrides: this.deps.commandOverrides?.(),
     });
 
-    const host = new AcpHost({
+    const process = new AgentConnection({
       launch,
-      gatewaySessionId: meta.id,
-      approval: this.deps.approval,
-      onUpdate: (update) => this.handleUpdate(meta.id, update),
       onStderr: (line) => this.deps.log.debug({ agent: entry.id, line }, "agent stderr"),
       onSpawn: (pid, command) => recordPid(this.deps.config.dataDir, pid, command),
       onExit: ({ code, signal, stderrTail }) => this.handleExit(meta.id, entry.id, code, signal, stderrTail),
+      onRouteMiss: (acpSessionId) =>
+        this.deps.log.debug({ agent: entry.id, acpSessionId }, "dropped notification for unknown ACP session"),
+    });
+    const session = new AgentSession(process, {
+      gatewaySessionId: meta.id,
+      approval: this.deps.approval,
+      onUpdate: (update) => this.handleUpdate(meta.id, update),
     });
 
     const startSeq = opts.loadAgentSessionId ? this.deps.bus.lastSeq(meta.id) : 0;
     const unsub = this.deps.bus.subscribe(meta.id, startSeq, (event) => this.handleEvent(meta.id, event));
     this.live.set(meta.id, {
       meta,
-      host,
+      process,
+      session,
       unsub,
       configOptions: [],
       lastUsedAt: Date.now(),
     });
 
     try {
-      await host.start(this.deps.config.startTimeoutMs);
+      await process.start(this.deps.config.startTimeoutMs);
       if (opts.loadAgentSessionId) {
-        await host.loadSession(opts.loadAgentSessionId, workspace);
+        await session.load(opts.loadAgentSessionId, { cwd: workspace });
       } else {
-        const session = await host.newSession({
+        const opened = await session.open({
           cwd: workspace,
           additionalDirectories: opts.additionalDirectories,
         });
-        meta.agentSessionId = session.sessionId;
+        meta.agentSessionId = opened.sessionId;
       }
       const liveEntry = this.live.get(meta.id);
-      if (liveEntry) liveEntry.configOptions = host.currentConfigOptions;
+      if (liveEntry) liveEntry.configOptions = session.configOptions;
       // Persist the model the session actually runs with; without this the
       // archive could only list models an agent supports, never the one used.
-      const activeModel = currentModelOf(host.currentConfigOptions);
+      const activeModel = currentModelOf(session.configOptions);
       if (activeModel) meta.model = activeModel;
       meta.state = "ready";
       meta.lastActivity = nowIso();
@@ -272,13 +278,13 @@ export class SessionManager {
       // A live handshake (spawn + session/new or session/load) is the strongest
       // proof the agent works — beats the pessimistic npx "unknown" verdict.
       markProbedOk(entry.id);
-      this.deps.models.record(entry.id, host.currentConfigOptions);
-      return { host, unsub, configOptions: host.currentConfigOptions };
+      this.deps.models.record(entry.id, session.configOptions);
     } catch (err) {
-      const pid = host.pid;
+      const pid = process.pid;
       this.live.delete(meta.id);
       unsub();
-      await host.close();
+      await session.close();
+      await process.dispose();
       if (pid) unrecordPid(this.deps.config.dataDir, pid);
       const gatewayError =
         err instanceof GatewayError
@@ -478,7 +484,7 @@ export class SessionManager {
     const done = (async () => {
       let stopReason = "end_turn";
       try {
-        const result = await live.host.prompt(turnId, input);
+        const result = await live.session.prompt(turnId, input);
         stopReason = result.stopReason;
       } catch (err) {
         const gatewayError = toGatewayError(err);
@@ -500,7 +506,7 @@ export class SessionManager {
     const live = this.live.get(sessionId);
     if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
     if (!live.turnId) return;
-    await live.host.cancel();
+    await live.session.cancel();
   }
 
   /**
@@ -526,11 +532,11 @@ export class SessionManager {
       }
       throw new GatewayError("SESSION_NOT_FOUND", `unknown session: ${sessionId}`);
     }
-    const pid = live.host.pid;
+    const pid = live.process.pid;
     live.closing = true;
     if (live.turnId) {
       try {
-        await live.host.cancel();
+        await live.session.cancel();
       } catch {
         /* the agent may already be gone */
       }
@@ -540,7 +546,8 @@ export class SessionManager {
     this.live.delete(sessionId);
     live.unsub();
     this.deps.approval.cancelAll("session-closed", live.meta.id);
-    await live.host.close();
+    await live.session.close();
+    await live.process.dispose();
     if (pid) unrecordPid(this.deps.config.dataDir, pid);
     this.setState(live, "closed");
     this.deps.store.patch(live.meta.id, {
@@ -620,9 +627,9 @@ export class SessionManager {
   ): Promise<Record<string, unknown>[]> {
     const live = this.live.get(sessionId);
     if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
-    if (!live.host.alive) throw new GatewayError("SESSION_DEAD", "agent process has exited");
+    if (!live.process.alive) throw new GatewayError("SESSION_DEAD", "agent process has exited");
 
-    const updated = await live.host.setConfigOption(configId, value);
+    const updated = await live.session.setConfigOption(configId, value);
     live.configOptions = updated;
     const activeModel = currentModelOf(updated);
     if (activeModel) this.patchMeta(sessionId, { model: activeModel });
@@ -677,7 +684,7 @@ export class SessionManager {
     const live = this.live.get(sessionId);
     if (!live) return;
 
-    const pid = live.host.pid;
+    const pid = live.process.pid;
     live.closing = true;
     // A crash must terminate the turn even if the prompt promise never settles.
     live.finishTurn?.("error");

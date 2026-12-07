@@ -5,8 +5,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { createContext } from "../src/app.js";
 import type { Config } from "../src/config.js";
-import { AcpHost } from "../src/core/acp-host.js";
-import { ApprovalBroker } from "../src/core/approval-broker.js";
+import { AgentConnection } from "../src/core/acp-host.js";
 import { loadCatalog } from "../src/agents/catalog.js";
 import { resolveLaunch } from "../src/agents/launcher.js";
 import { createLogger } from "../src/logger.js";
@@ -111,22 +110,19 @@ describe("session lifecycle", () => {
     const dataDir = path.join(root, "idempotent");
     const launch = await resolveLaunch(entry, workspace, { dataRoot: dataDir });
     let exits = 0;
-    const host = new AcpHost({
+    const conn = new AgentConnection({
       launch,
-      gatewaySessionId: "idempotent-close-1",
-      approval: new ApprovalBroker({ timeoutMs: 1_000, emit: () => undefined }),
-      onUpdate: () => undefined,
       onExit: () => {
         exits += 1;
       },
     });
 
-    await host.start(10_000);
-    assert.equal(host.state, "ready");
+    await conn.start(10_000);
+    assert.equal(conn.state, "ready");
 
-    await host.close();
-    await host.close();
-    assert.equal(host.state, "closed");
+    await conn.dispose();
+    await conn.dispose();
+    assert.equal(conn.state, "closed");
 
     // An intentional close is not an agent failure.
     await sleep(300);
