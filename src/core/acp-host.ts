@@ -15,7 +15,7 @@ import { withTimeout } from "../util/time.js";
 export interface AcpHostOptions {
   launch: LaunchSpec;
   /** Gateway session id (used for bus/approval routing, not the ACP session id). */
-  sessionId: string;
+  gatewaySessionId: string;
   approval: ApprovalBroker;
   onUpdate: (update: unknown) => void;
   onExit: (info: { code: number | null; signal: string | null; stderrTail: string[] }) => void;
@@ -28,26 +28,34 @@ export interface StartResult {
   modes?: { currentModeId: string; availableModes: { id: string; name: string }[] } | null;
 }
 
+export type ConnectionState = "starting" | "ready" | "draining" | "closed";
+
 export class AcpHost {
   private spawned?: SpawnedAgent;
   private conn?: ClientConnection;
-  private sessionId?: string;
+  private acpSessionId?: string;
   private turnId?: string;
   private closing = false;
+  private connState: ConnectionState = "starting";
+  private finalized = false;
   private configOptions: Record<string, unknown>[] = [];
 
   constructor(private readonly opts: AcpHostOptions) {}
 
   get alive(): boolean {
-    return !!this.spawned && this.spawned.child.exitCode === null && !this.closing;
+    return this.connState === "ready" && !!this.spawned && this.spawned.child.exitCode === null && !this.closing;
+  }
+
+  get state(): ConnectionState {
+    return this.connState;
   }
 
   get pid(): number | undefined {
     return this.spawned?.child.pid;
   }
 
-  get currentSessionId(): string | undefined {
-    return this.sessionId;
+  get currentAcpSessionId(): string | undefined {
+    return this.acpSessionId;
   }
 
   stderrTail(): string[] {
@@ -68,8 +76,14 @@ export class AcpHost {
     }
 
     child.once("exit", (code, signal) => {
-      if (this.closing) return;
-      this.opts.onExit({ code, signal, stderrTail: this.stderrTail() });
+      // An exit we caused (close/drain) is not an agent failure.
+      if (this.closing || this.connState === "draining" || this.connState === "closed") {
+        this.finalize();
+        return;
+      }
+      const stderrTail = this.stderrTail();
+      this.opts.onExit({ code, signal, stderrTail });
+      this.finalize();
     });
 
     if (!child.stdin || !child.stdout) {
@@ -81,14 +95,14 @@ export class AcpHost {
     const app = client({ name: "agent-gateway" })
       .onRequest(methods.client.session.requestPermission, async ({ params }) => {
         const p = params as { toolCall?: unknown; options?: unknown };
-        return this.opts.approval.request(this.opts.sessionId, this.turnId ?? "", {
+        return this.opts.approval.request(this.opts.gatewaySessionId, this.turnId ?? "", {
           toolCall: p.toolCall,
           options: p.options,
         });
       })
       .onNotification(methods.client.session.update, ({ params }) => {
         const n = params as { sessionId?: string; update?: unknown };
-        if (!this.sessionId || n.sessionId === this.sessionId) {
+        if (!this.acpSessionId || n.sessionId === this.acpSessionId) {
           this.opts.onUpdate(n.update);
         }
       })
@@ -130,6 +144,7 @@ export class AcpHost {
       });
     }
 
+    this.connState = "ready";
     return {
       capabilities: ((initResponse as { agentCapabilities?: Record<string, unknown> })?.agentCapabilities ?? {}) as Record<
         string,
@@ -166,7 +181,7 @@ export class AcpHost {
         modes?: StartResult["modes"];
         configOptions?: Record<string, unknown>[];
       };
-      this.sessionId = response.sessionId;
+      this.acpSessionId = response.sessionId;
       this.configOptions = response.configOptions ?? [];
       return {
         sessionId: response.sessionId,
@@ -189,11 +204,11 @@ export class AcpHost {
     configId: string,
     value: string,
   ): Promise<Record<string, unknown>[]> {
-    if (!this.conn || !this.sessionId) {
+    if (!this.conn || !this.acpSessionId) {
       throw new GatewayError("SESSION_DEAD", "no active session");
     }
     const params: Record<string, unknown> = {
-      sessionId: this.sessionId,
+      sessionId: this.acpSessionId,
       configId,
       value,
     };
@@ -221,7 +236,7 @@ export class AcpHost {
         cwd,
         mcpServers: [],
       } as never)) as { configOptions?: Record<string, unknown>[] | null } | null | undefined;
-      this.sessionId = sessionId;
+      this.acpSessionId = sessionId;
       // A resumed session brings its own config back, exactly like session/new.
       // Dropping it made the gateway believe the agent had no model option, so
       // every `model` on a resumed session failed with model_switch_unsupported.
@@ -234,20 +249,20 @@ export class AcpHost {
   }
 
   async prompt(turnId: string, text: string): Promise<{ stopReason: string }> {
-    if (!this.conn || !this.sessionId) throw new GatewayError("SESSION_DEAD", "no active session");
+    if (!this.conn || !this.acpSessionId) throw new GatewayError("SESSION_DEAD", "no active session");
     this.turnId = turnId;
     const response = (await this.conn.agent.request(methods.agent.session.prompt, {
-      sessionId: this.sessionId,
+      sessionId: this.acpSessionId,
       prompt: [{ type: "text", text }],
     } as never)) as { stopReason?: string };
     return { stopReason: response.stopReason ?? "end_turn" };
   }
 
   async cancel(): Promise<void> {
-    if (!this.conn || !this.sessionId) return;
+    if (!this.conn || !this.acpSessionId) return;
     try {
       await this.conn.agent.notify(methods.agent.session.cancel, {
-        sessionId: this.sessionId,
+        sessionId: this.acpSessionId,
       } as never);
     } catch {
       /* best effort */
@@ -255,19 +270,41 @@ export class AcpHost {
   }
 
   async setMode(modeId: string): Promise<void> {
-    if (!this.conn || !this.sessionId) return;
+    if (!this.conn || !this.acpSessionId) return;
     await this.conn.agent.request(methods.agent.session.setMode, {
-      sessionId: this.sessionId,
+      sessionId: this.acpSessionId,
       modeId,
     } as never);
   }
 
+  /**
+   * Idempotent teardown of the stdio connection. Safe to call from the exit
+   * handler, from `close()`, and more than once.
+   */
+  private finalize(): void {
+    if (this.finalized) return;
+    this.finalized = true;
+    this.connState = "closed";
+    try {
+      this.conn?.close();
+    } catch {
+      /* ignore */
+    }
+    this.conn = undefined;
+    this.spawned = undefined;
+    this.acpSessionId = undefined;
+  }
+
   async close(): Promise<void> {
+    // A repeated close (session close racing with shutdown) must not send a
+    // second session/close or re-kill the process.
+    if (this.connState === "draining" || this.connState === "closed") return;
     this.closing = true;
-    if (this.conn && this.sessionId) {
+    this.connState = "draining";
+    if (this.conn && this.acpSessionId) {
       try {
         await withTimeout(
-          this.conn.agent.request(methods.agent.session.close, { sessionId: this.sessionId } as never),
+          this.conn.agent.request(methods.agent.session.close, { sessionId: this.acpSessionId } as never),
           2_000,
           "session/close timeout",
         );
@@ -275,17 +312,8 @@ export class AcpHost {
         /* the agent may not support session/close */
       }
     }
-    if (this.conn) {
-      try {
-        this.conn.close();
-      } catch {
-        /* ignore */
-      }
-    }
     await this.spawned?.killTree();
-    this.conn = undefined;
-    this.spawned = undefined;
-    this.sessionId = undefined;
+    this.finalize();
   }
 }
 

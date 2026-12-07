@@ -35,6 +35,10 @@ interface LiveSession {
   meta: SessionMeta;
   host: AcpHost;
   turnId?: string;
+  /** Ends the current turn exactly once (prompt settled, close or exit). */
+  finishTurn?: (stopReason: string) => void;
+  /** Set while closing so turn teardown does not resurrect the session state. */
+  closing?: boolean;
   unsub: () => void;
   configOptions: Record<string, unknown>[];
   /** In-memory LRU clock, updated on every event/turn; never written to disk. */
@@ -97,6 +101,10 @@ export function validateSessionId(sessionId: string): string {
 
 export class SessionManager {
   private readonly live = new Map<string, LiveSession>();
+  /** In-flight starts, keyed by gateway session id (concurrent send dedupe). */
+  private readonly starts = new Map<string, Promise<void>>();
+  /** Starts reserved but not yet in `live`; keeps capacity from undercounting. */
+  private pendingStarts = 0;
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
@@ -177,19 +185,36 @@ export class SessionManager {
    */
   private async ensureCapacity(): Promise<void> {
     const limit = this.deps.config.maxConcurrentSessions;
+    // Count starts that are already reserved but not yet in `live`; otherwise
+    // two concurrent sends can both pass the check and overshoot the limit.
+    const occupied = (): number => this.live.size + this.pendingStarts;
     let attempts = 0;
-    while (this.live.size >= limit) {
+    while (occupied() > limit) {
       if (!this.deps.config.evictIdle) break;
       if (attempts >= limit || !(await this.evictIdle())) break;
       attempts += 1;
     }
-    if (this.live.size >= limit) {
+    if (occupied() > limit) {
       throw new GatewayError("CONCURRENCY_LIMIT", "concurrent session limit reached", {
         limit,
         active: this.live.size,
         hint: "close idle sessions, or raise AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS",
       });
     }
+  }
+
+  /**
+   * Run `fn` at most once per gateway session id. Two concurrent sends for the
+   * same id must share one spawn; the loser waits and then attaches.
+   */
+  private startOnce(sessionId: string, fn: () => Promise<void>): Promise<void> {
+    const existing = this.starts.get(sessionId);
+    if (existing) return existing;
+    const pending = fn().finally(() => {
+      if (this.starts.get(sessionId) === pending) this.starts.delete(sessionId);
+    });
+    this.starts.set(sessionId, pending);
+    return pending;
   }
 
   private async startHost(
@@ -205,7 +230,7 @@ export class SessionManager {
 
     const host = new AcpHost({
       launch,
-      sessionId: meta.id,
+      gatewaySessionId: meta.id,
       approval: this.deps.approval,
       onUpdate: (update) => this.handleUpdate(meta.id, update),
       onStderr: (line) => this.deps.log.debug({ agent: entry.id, line }, "agent stderr"),
@@ -285,14 +310,35 @@ export class SessionManager {
 
     const existing = this.live.get(req.sessionId);
     if (existing) {
+      // A close is in progress and will delete the live entry; attaching now
+      // would race with teardown and could resurrect a dead session.
+      if (existing.closing) {
+        throw new GatewayError("INVALID_STATE", "session is closing; retry shortly", {
+          sessionId: req.sessionId,
+        });
+      }
       this.assertParamsCompatible(existing.meta, req);
       return { meta: existing.meta, path: "attached" };
+    }
+
+    // Another send may already be starting this exact id; wait for it instead
+    // of spawning a second process and overwriting the first live entry.
+    const inFlight = this.starts.get(req.sessionId);
+    if (inFlight) {
+      await inFlight;
+      const started = this.live.get(req.sessionId);
+      if (!started) {
+        throw new GatewayError("SESSION_NOT_FOUND", `session failed to start: ${req.sessionId}`, {
+          sessionId: req.sessionId,
+        });
+      }
+      this.assertParamsCompatible(started.meta, req);
+      return { meta: started.meta, path: "attached" };
     }
 
     const stored = this.deps.store.get(req.sessionId);
     if (stored) {
       this.assertParamsCompatible(stored, req);
-      await this.ensureCapacity();
       const entry = this.requireEntry(stored.agentId);
       if (entry.capabilities?.loadSession === false) {
         throw new GatewayError("NOT_IMPLEMENTED", "agent does not support session/load; cannot resume", {
@@ -305,9 +351,13 @@ export class SessionManager {
           sessionId: req.sessionId,
         });
       }
-      await this.startHost(entry, { ...stored, state: "starting" }, {
-        loadAgentSessionId: stored.agentSessionId,
-      });
+      await this.startOnce(req.sessionId, () =>
+        this.withReservation(async () => {
+          await this.startHost(entry, { ...stored, state: "starting" }, {
+            loadAgentSessionId: stored.agentSessionId,
+          });
+        }),
+      );
       this.deps.bus.emit(req.sessionId, {
         type: "session_resumed",
         data: { agentSessionId: stored.agentSessionId },
@@ -323,7 +373,6 @@ export class SessionManager {
         { sessionId: req.sessionId },
       );
     }
-    await this.ensureCapacity();
     const entry = this.requireEntry(req.agent);
     const workspace = validateWorkspace(req.workspace, this.deps.config.workspaceRoots);
     const meta: SessionMeta = {
@@ -336,8 +385,23 @@ export class SessionManager {
       state: "starting",
       seq: 0,
     };
-    await this.startHost(entry, meta, { additionalDirectories: req.additionalDirectories });
+    await this.startOnce(req.sessionId, () =>
+      this.withReservation(async () => {
+        await this.startHost(entry, meta, { additionalDirectories: req.additionalDirectories });
+      }),
+    );
     return { meta: this.live.get(req.sessionId)!.meta, path: "created" };
+  }
+
+  /** Reserve a capacity slot for the duration of a start. */
+  private async withReservation(fn: () => Promise<void>): Promise<void> {
+    this.pendingStarts += 1;
+    try {
+      await this.ensureCapacity();
+      await fn();
+    } finally {
+      this.pendingStarts -= 1;
+    }
   }
 
   private assertParamsCompatible(meta: SessionMeta, req: { agent?: string; workspace?: string }): void {
@@ -362,7 +426,9 @@ export class SessionManager {
 
   beginPrompt(sessionId: string, input: string): TurnHandle {
     const live = this.live.get(sessionId);
-    if (!live) throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
+    if (!live || live.closing) {
+      throw new GatewayError("SESSION_NOT_FOUND", `session is not active: ${sessionId}`);
+    }
     if (live.turnId || live.meta.state !== "ready") {
       throw new GatewayError("TURN_IN_PROGRESS", "a turn is already running in this session", {
         sessionId,
@@ -383,6 +449,32 @@ export class SessionManager {
       data: { input: input.slice(0, 500) },
     });
 
+    // The prompt may never settle after a close/crash. `finish` makes turn
+    // teardown idempotent and lets close/exit end the turn immediately, so
+    // event consumers (SSE, collectors) never wait on a dead process.
+    let finished = false;
+    const finish = (stopReason: string): void => {
+      if (finished) return;
+      finished = true;
+      live.finishTurn = undefined;
+      this.deps.approval.cancelAll("turn-end", sessionId);
+      live.turnId = undefined;
+      if (this.live.get(sessionId) === live && !live.closing) {
+        this.setState(live, "ready");
+        this.deps.store.patch(sessionId, {
+          state: live.meta.state,
+          seq: this.deps.bus.lastSeq(sessionId),
+          lastActivity: nowIso(),
+        });
+      }
+      this.deps.bus.emit(sessionId, {
+        type: "turn_finished",
+        turnId,
+        data: { stopReason, durationMs: Date.now() - started },
+      });
+    };
+    live.finishTurn = finish;
+
     const done = (async () => {
       let stopReason = "end_turn";
       try {
@@ -397,21 +489,7 @@ export class SessionManager {
         });
         stopReason = "error";
       } finally {
-        this.deps.approval.cancelAll("turn-end", sessionId);
-        live.turnId = undefined;
-        if (this.live.get(sessionId) === live) {
-          this.setState(live, "ready");
-          this.deps.store.patch(sessionId, {
-            state: live.meta.state,
-            seq: this.deps.bus.lastSeq(sessionId),
-            lastActivity: nowIso(),
-          });
-        }
-        this.deps.bus.emit(sessionId, {
-          type: "turn_finished",
-          turnId,
-          data: { stopReason, durationMs: Date.now() - started },
-        });
+        finish(stopReason);
       }
     })();
 
@@ -449,6 +527,16 @@ export class SessionManager {
       throw new GatewayError("SESSION_NOT_FOUND", `unknown session: ${sessionId}`);
     }
     const pid = live.host.pid;
+    live.closing = true;
+    if (live.turnId) {
+      try {
+        await live.host.cancel();
+      } catch {
+        /* the agent may already be gone */
+      }
+      // Do not wait for the prompt to reject: the process may never answer.
+      live.finishTurn?.("cancelled");
+    }
     this.live.delete(sessionId);
     live.unsub();
     this.deps.approval.cancelAll("session-closed", live.meta.id);
@@ -590,6 +678,9 @@ export class SessionManager {
     if (!live) return;
 
     const pid = live.host.pid;
+    live.closing = true;
+    // A crash must terminate the turn even if the prompt promise never settles.
+    live.finishTurn?.("error");
     this.live.delete(sessionId);
     live.unsub();
     if (pid) unrecordPid(this.deps.config.dataDir, pid);
