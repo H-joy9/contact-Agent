@@ -543,9 +543,12 @@ POST /agents/{id}/a2a                             JSON-RPC：
 
 | 层级 | 语义 |
 |---|---|
-| 跨会话 | **完全并行**——每会话一个独立 Agent 进程 |
+| 跨会话 | **完全并行**；支持复用的 Agent（`multiplex`）默认共享一个进程，会话按 ACP `sessionId` 隔离 |
 | 同会话 | **严格串行**——busy 时 409 `TURN_IN_PROGRESS`（ACP v1 单 turn 语义） |
-| 全局上限 | `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`（默认 4），超出 429 `CONCURRENCY_LIMIT` |
+| 会话上限 | `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`（默认 4），超出 429 `CONCURRENCY_LIMIT` |
+| 进程上限 | `AGENT_GATEWAY_MAX_AGENT_PROCESSES`（默认 8），仅统计共享进程 |
+| 空闲回收 | 共享进程在最后一个会话解绑后空闲 `AGENT_GATEWAY_AGENT_IDLE_MS`（默认 10 分钟）回收 |
+| 崩溃 | 一个共享进程退出 → 绑定它的全部会话 `dead` + `session_closed`，可 `session/load` 恢复 |
 | 审批 | 按会话隔离，互不阻塞 |
 
 ### 8.5 审批
@@ -602,7 +605,7 @@ GET    /v1/health                           → { ok, version }
 | `SESSION_BUSY` | 409 | 已有活动会话（兼容保留，现由 `TURN_IN_PROGRESS` 承担串行语义） |
 | `SESSION_DEAD` | 410 | 进程已退出 |
 | `TURN_IN_PROGRESS` | 409 | 当前 turn 未结束（同会话串行） |
-| `CONCURRENCY_LIMIT` | 429 | 全局并发上限（默认 4） |
+| `CONCURRENCY_LIMIT` | 429 | 会话上限（默认 4）或共享进程上限（默认 8） |
 | `PARAM_MISMATCH` | 409 | 续接参数与已有会话不匹配 |
 | `INVALID_WORKSPACE` | 400 | 非绝对路径 / 不存在 |
 | `APPROVAL_NOT_FOUND` | 404 | |
@@ -705,17 +708,19 @@ Client                Gateway                 Agent (ACP)
 
 | 项目 | 做法 |
 |---|---|
-| spawn | `cross-spawn`；`cwd` = workspace；`stdio: ['pipe','pipe','pipe']` |
+| spawn | `cross-spawn`；独立模式 `cwd` = workspace，复用模式 `cwd` = `dataDir/agent-runtime/<agentId>`；`stdio: ['pipe','pipe','pipe']` |
+| 会话 cwd | 始终由 `session/new` / `session/load` 传入，共享进程不强绑某个工作区 |
 | `.cmd` | 用 `cross-spawn` 自动处理，不用 `shell: true` |
 | 进程组 | POSIX `detached: true`；Windows 用 `taskkill /T` |
-| stderr | 落 `logs/{sessionId}.stderr.log`；保留末 50 行 |
+| stderr | 进程级尾部（末 50 行），日志按 agent id 归属 |
 | 启动超时 | 20s；失败分阶段报错 |
-| 失败清理 | 先 SIGTERM 再 SIGKILL，不留半启动进程 |
-| 进程退出 | 标 `dead`；未决审批全部 `cancelled`；推 `session_closed` |
-| **孤儿进程** | 运行时写 `data/agents.pids.json`（pid / command / started）；启动时清理上次遗留的进程组 |
-| **恢复** | 永远 spawn 新进程再 `session/load`，不在原进程上重连（避免重复订阅） |
-| 优雅退出 | SIGINT → close 会话 → 3s → 强杀 |
-| 重启恢复 | 读 `sessions.json`，标 `resumable`，不自动重启 |
+| 失败清理 | 先 SIGTERM 再 SIGKILL，不留半启动进程；共享进程上单个 `session/new` 失败不杀进程 |
+| 进程复用 | `AgentConnection` + `AgentSession` 拆分；连接按 `agentId`（可选 +workspace）复用，空闲 TTL 回收 |
+| 进程退出 | 绑定到该进程的全部会话标 `dead`；未决审批 `cancelled`；各自推 `session_closed` |
+| **孤儿进程** | 运行时写 `data/agents.pids.json`（每进程一条：pid / command / started）；启动时清理上次遗留的进程组 |
+| **恢复** | 会话记录保留，下次发消息 spawn/复用进程后 `session/load` |
+| 优雅退出 | SIGINT/SIGTERM/SIGHUP/SIGBREAK → 并行关闭会话 → 销毁进程池 → 8s 强退 |
+| 重启恢复 | 读 `sessions.json`，标 `dead`，不自动重启 |
 
 ---
 
@@ -1293,6 +1298,11 @@ Fastify (:8787)
 | `AGENT_GATEWAY_APPROVAL_TIMEOUT_MS` | `600000` | 审批超时 |
 | `AGENT_GATEWAY_START_TIMEOUT_MS` | `20000` | Agent 启动超时 |
 | `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（超出 429） |
+| `AGENT_GATEWAY_EVICT_IDLE` | `true` | 满载时淘汰 LRU 空闲会话 |
+| `AGENT_GATEWAY_MULTIPLEX` | `auto` | `auto` 按 catalog 复用；`on` 全部；`off` 一会话一进程 |
+| `AGENT_GATEWAY_POOL_BY_WORKSPACE` | `false` | 复用时按 Agent+工作区分池 |
+| `AGENT_GATEWAY_AGENT_IDLE_MS` | `600000` | 共享进程空闲回收；0 = 永不 |
+| `AGENT_GATEWAY_MAX_AGENT_PROCESSES` | `8` | 共享 Agent 进程上限 |
 | `AGENT_GATEWAY_ALLOW_PROBE` | `false` | 允许 `?deep=true` 主动探测 |
 | `AGENT_GATEWAY_MAX_BUFFER_EVENTS` | `10000` | 每会话事件缓冲上限 |
 | `AGENT_GATEWAY_MAX_BUFFER_BYTES` | `8MB` | 每会话缓冲字节上限 |

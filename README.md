@@ -235,13 +235,21 @@ curl -s -X POST http://127.0.0.1:8787/v1/sessions/<sessionId>/approvals/<approva
 
 ### 并发模型
 
-- **不同会话之间完全并行**——每个会话一个独立 Agent 进程
-- **同一会话内严格串行**——busy 时返回 409 `TURN_IN_PROGRESS`（ACP v1 单 turn 语义）
-- 全局并发上限默认 4（`AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`）
-- 达到上限时默认**淘汰最久未使用（LRU）的空闲会话进程**：记录保留、状态变 `closed`，
-  下次发消息走 `session/load` 自动恢复；忙碌中或等待审批的会话永远不会被淘汰
+- **不同会话之间完全并行**；**同一会话内严格串行**——busy 时返回 409 `TURN_IN_PROGRESS`（ACP v1 单 turn 语义）
+- 支持复用的 Agent（`multiplex`）**多个会话共享一个 Agent 进程**，会话仍按 ACP `sessionId` 隔离：
+  通知、审批、模型/配置、关闭互不影响
+- 全局会话上限默认 4（`AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS`）；
+  Agent 进程上限默认 8（`AGENT_GATEWAY_MAX_AGENT_PROCESSES`），仅统计共享进程
+- 达到会话上限时默认**淘汰最久未使用（LRU）的空闲会话**：只解绑该会话，
+  共享进程留给其它会话；记录保留、状态变 `closed`，下次发消息走 `session/load` 自动恢复；
+  忙碌中或等待审批的会话永远不会被淘汰
+- 共享进程在所有会话关闭后进入空闲，默认 10 分钟后回收
+  （`AGENT_GATEWAY_AGENT_IDLE_MS`，0 = 永不回收）；网关退出时统一销毁
 - 被淘汰的会话会写入一条 `session_closed` 事件（`reason: "evicted"`）
 - 关闭淘汰：`AGENT_GATEWAY_EVICT_IDLE=false`，此时满载直接返回 429 `CONCURRENCY_LIMIT`
+- 关闭会话不等于杀进程：`AGENT_GATEWAY_MULTIPLEX=off` 可回到「一会话一进程」
+- **爆炸半径**：一个共享进程退出，会关闭绑定它的所有会话（各自一条 `session_closed`，
+  错误信息带退出码解码），会话记录保留、可按 `session/load` 恢复
 - 审批按会话隔离，互不阻塞
 
 ### 会话配置（模型切换）
@@ -304,6 +312,23 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 `GET /v1/agents` 会为每条返回 `resolvedVia`（`override` / `managed` / `path` / `npx` / `bundled`）
 和 `resolvedDir`，便于判断"它到底是从哪找到的"。
 
+### 进程复用
+
+ACP 协议本身支持一条连接承载多个会话，因此同一 Agent 的多个会话可以共享一个进程：
+
+| Agent | 复用 | 依据 |
+|---|---|---|
+| `qoder` | ✅ | `--acp` 单进程多会话；实测第二个会话内存基本不增 |
+| `codex-acp` | ✅ | 一个 `codex app-server`，会话是 thread |
+| `claude-acp` | ❌ 默认 | 适配器可复用，但每会话仍起 claude 子进程，收益有限 |
+| `mock` | ✅（仅测试） | 按 `sessionId` 保存状态 |
+
+- 能力位写在 `catalog/overrides.json` 的 `multiplex`（不要写进 `registry.snapshot.json`，
+  同步脚本会重建 registry 条目）
+- `AGENT_GATEWAY_MULTIPLEX=off` 可全局退回旧行为；`on` 用于实验性开启所有 Agent
+- 共享进程使用中性 cwd，每个会话的 `cwd` 仍由 `session/new` 传入
+- `GET /v1/health` 的 `limits` 会报告 `multiplex`、`agentProcesses`、`maxAgentProcesses`
+
 ---
 
 ## 配置
@@ -318,6 +343,10 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 | `AGENT_GATEWAY_START_TIMEOUT_MS` | `20000` | Agent 启动超时 |
 | `AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS` | `4` | 并发会话上限（满载时淘汰 LRU 空闲会话） |
 | `AGENT_GATEWAY_EVICT_IDLE` | `true` | 满载时是否淘汰最久未使用的空闲会话；关闭则返回 429 |
+| `AGENT_GATEWAY_MULTIPLEX` | `auto` | `auto` 按 catalog 的 `multiplex` 标注复用进程；`on` 全部复用；`off` 一会话一进程 |
+| `AGENT_GATEWAY_POOL_BY_WORKSPACE` | `false` | 复用时按 Agent+工作区分池（保守模式） |
+| `AGENT_GATEWAY_AGENT_IDLE_MS` | `600000` | 共享进程空闲回收时间；`0` = 永不回收 |
+| `AGENT_GATEWAY_MAX_AGENT_PROCESSES` | `8` | 共享 Agent 进程上限 |
 | `AGENT_GATEWAY_AGENT_PATHS` | 空 | 指定 Agent 可执行文件或目录（`id=/abs/path,...`，优先级最高） |
 | `AGENT_GATEWAY_ALLOW_PROBE` | `false` | 允许 `?deep=true` 主动探测 |
 | `AGENT_GATEWAY_CATALOG` | 内置 | 自定义 catalog 快照路径 |
@@ -330,7 +359,7 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 ```bash
 npm run typecheck
 npm run typecheck:web
-npm test                 # 89 个测试：路径、catalog、Agent 解析/发现、归一化、审批、状态机、e2e、双协议
+npm test                 # 115 个测试：路径、catalog、Agent 解析/发现、归一化、审批、状态机、进程池、e2e、双协议
 npm run test:e2e         # 11 个端到端用例（OpenAI 兼容）
 npm run test:protocols   # 22 个双协议用例（OpenAI + A2A，含扩展协商与 tasks/list）
 ```
