@@ -50,6 +50,11 @@ export interface AgentEntry {
   install?: InstallSpec | null;
   requires?: string[];
   capabilities?: AgentCapabilities;
+  /**
+   * Gateway-side capability: one process can host several ACP sessions.
+   * Must be explicit — ACP `initialize` does not advertise multiplexing.
+   */
+  multiplex?: boolean;
   profiles?: AgentProfile[];
 }
 

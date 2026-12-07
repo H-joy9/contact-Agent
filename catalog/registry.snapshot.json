@@ -687,6 +687,7 @@
       "name": "Mock Agent (test)",
       "source": "native",
       "status": "tested",
+      "multiplex": true,
       "detect": [
         "node"
       ],

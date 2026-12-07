@@ -68,6 +68,10 @@ export class AgentSession {
     return this.acpId;
   }
 
+  get gatewaySessionId(): string {
+    return this.opts.gatewaySessionId;
+  }
+
   get alive(): boolean {
     return this.conn.alive;
   }
@@ -204,6 +208,11 @@ export class AgentConnection {
 
   get sessionCount(): number {
     return this.bindings.size;
+  }
+
+  /** Sessions bound right now; captured by the pool before teardown. */
+  get sessions(): AgentSession[] {
+    return [...this.bindings.values()];
   }
 
   get advertisedCapabilities(): Record<string, unknown> {

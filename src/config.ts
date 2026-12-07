@@ -26,6 +26,18 @@ const ConfigSchema = z.object({
    * a pending approval are never evicted.
    */
   evictIdle: z.boolean().default(true),
+  /**
+   * Agent process reuse:
+   *   auto — reuse only for agents whose catalog entry sets `multiplex: true`
+   *   on   — reuse every agent (experimental)
+   *   off  — one process per session (previous behaviour)
+   */
+  multiplex: z.enum(["auto", "on", "off"]).default("off"),
+  /** Partition shared processes per workspace instead of per agent. */
+  poolByWorkspace: z.boolean().default(false),
+  /** Reap a shared agent process after this much idle time (0 = never). */
+  agentIdleMs: z.coerce.number().int().min(0).default(600_000),
+  maxAgentProcesses: z.coerce.number().int().positive().default(8),
   allowProbe: z.boolean().default(false),
   maxBufferEvents: z.coerce.number().int().positive().default(10_000),
   maxBufferBytes: z.coerce.number().int().positive().default(8 * 1024 * 1024),
@@ -76,6 +88,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     startTimeoutMs: env.AGENT_GATEWAY_START_TIMEOUT_MS,
     maxConcurrentSessions: env.AGENT_GATEWAY_MAX_CONCURRENT_SESSIONS,
     evictIdle: bool(env.AGENT_GATEWAY_EVICT_IDLE, true),
+    multiplex:
+      env.AGENT_GATEWAY_MULTIPLEX === "auto" ||
+      env.AGENT_GATEWAY_MULTIPLEX === "on" ||
+      env.AGENT_GATEWAY_MULTIPLEX === "off"
+        ? env.AGENT_GATEWAY_MULTIPLEX
+        : "off",
+    poolByWorkspace: bool(env.AGENT_GATEWAY_POOL_BY_WORKSPACE),
+    agentIdleMs: env.AGENT_GATEWAY_AGENT_IDLE_MS,
+    maxAgentProcesses: env.AGENT_GATEWAY_MAX_AGENT_PROCESSES,
     allowProbe: bool(env.AGENT_GATEWAY_ALLOW_PROBE),
     maxBufferEvents: env.AGENT_GATEWAY_MAX_BUFFER_EVENTS,
     maxBufferBytes: env.AGENT_GATEWAY_MAX_BUFFER_BYTES,

@@ -1,11 +1,11 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Config } from "../config.js";
 import type { AgentEntry } from "../agents/types.js";
 import { resolveLaunch } from "../agents/launcher.js";
 import type { CommandOverrides } from "../agents/resolve-command.js";
 import { clearAgentError, markProbedOk, setAgentError } from "../agents/discovery.js";
-import { recordPid, unrecordPid } from "../agents/pids.js";
+import { AgentProcessPool, type ProcessExitInfo, type ProcessLease } from "./agent-pool.js";
 import type { Logger } from "../logger.js";
 import { currentModelOf, type ModelRegistry } from "../compat/models.js";
 import type { SessionStore } from "../store/sessions.js";
@@ -35,6 +35,7 @@ interface LiveSession {
   meta: SessionMeta;
   process: AgentConnection;
   session: AgentSession;
+  lease: ProcessLease;
   turnId?: string;
   /** Ends the current turn exactly once (prompt settled, close or exit). */
   finishTurn?: (stopReason: string) => void;
@@ -107,7 +108,42 @@ export class SessionManager {
   /** Starts reserved but not yet in `live`; keeps capacity from undercounting. */
   private pendingStarts = 0;
 
-  constructor(private readonly deps: SessionManagerDeps) {}
+  private readonly pool: AgentProcessPool;
+
+  constructor(private readonly deps: SessionManagerDeps) {
+    this.pool = new AgentProcessPool({
+      dataDir: deps.config.dataDir,
+      startTimeoutMs: deps.config.startTimeoutMs,
+      idleMs: deps.config.agentIdleMs,
+      maxProcesses: deps.config.maxAgentProcesses,
+      log: deps.log,
+      onExit: (info) => this.handleProcessExit(info),
+    });
+  }
+
+  /** Live agent processes (one shared process can back several sessions). */
+  get processCount(): number {
+    return this.pool.processCount;
+  }
+
+  private isMultiplexed(entry: AgentEntry): boolean {
+    const mode = this.deps.config.multiplex;
+    if (mode === "off") return false;
+    if (mode === "on") return true;
+    return entry.multiplex === true;
+  }
+
+  private poolKey(entry: AgentEntry, workspace: string, gatewaySessionId: string, shared: boolean): string {
+    if (!shared) return `${entry.id}\u0000session\u0000${gatewaySessionId}`;
+    return this.deps.config.poolByWorkspace ? `${entry.id}\u0000${workspace}` : entry.id;
+  }
+
+  /** Shared processes start outside the workspace; each session passes its own cwd. */
+  private neutralCwd(agentId: string): string {
+    const dir = path.join(this.deps.config.dataDir, "agent-runtime", agentId);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  }
 
   /** Count of currently-running agent processes (capacity check). */
   get activeCount(): number {
@@ -224,19 +260,41 @@ export class SessionManager {
     opts: { additionalDirectories?: string[]; loadAgentSessionId?: string },
   ): Promise<void> {
     const workspace = meta.cwd;
+    const shared = this.isMultiplexed(entry);
     const launch = await resolveLaunch(entry, workspace, {
       dataRoot: this.deps.config.dataDir,
       overrides: this.deps.commandOverrides?.(),
     });
+    if (shared) {
+      // A shared process outlives any one workspace; the session's cwd is
+      // carried by session/new instead of the process launch directory.
+      launch.cwd = this.neutralCwd(entry.id);
+    }
 
-    const process = new AgentConnection({
-      launch,
-      onStderr: (line) => this.deps.log.debug({ agent: entry.id, line }, "agent stderr"),
-      onSpawn: (pid, command) => recordPid(this.deps.config.dataDir, pid, command),
-      onExit: ({ code, signal, stderrTail }) => this.handleExit(meta.id, entry.id, code, signal, stderrTail),
-      onRouteMiss: (acpSessionId) =>
-        this.deps.log.debug({ agent: entry.id, acpSessionId }, "dropped notification for unknown ACP session"),
-    });
+    let lease: ProcessLease;
+    try {
+      lease = await this.pool.acquire({
+        key: this.poolKey(entry, workspace, meta.id, shared),
+        agentId: entry.id,
+        shared,
+        launch,
+        onStderr: (line) => this.deps.log.debug({ agent: entry.id, line }, "agent stderr"),
+        onRouteMiss: (acpSessionId) =>
+          this.deps.log.debug({ agent: entry.id, acpSessionId }, "dropped notification for unknown ACP session"),
+      });
+    } catch (err) {
+      const gatewayError =
+        err instanceof GatewayError
+          ? err
+          : new GatewayError("ADAPTER_START_FAILED", (err as Error).message, { stage: "spawn" });
+      setAgentError(entry.id, {
+        code: gatewayError.code,
+        message: gatewayError.message,
+        details: gatewayError.details,
+      });
+      throw gatewayError;
+    }
+    const process = lease.connection;
     const session = new AgentSession(process, {
       gatewaySessionId: meta.id,
       approval: this.deps.approval,
@@ -249,13 +307,13 @@ export class SessionManager {
       meta,
       process,
       session,
+      lease,
       unsub,
       configOptions: [],
       lastUsedAt: Date.now(),
     });
 
     try {
-      await process.start(this.deps.config.startTimeoutMs);
       if (opts.loadAgentSessionId) {
         await session.load(opts.loadAgentSessionId, { cwd: workspace });
       } else {
@@ -280,12 +338,11 @@ export class SessionManager {
       markProbedOk(entry.id);
       this.deps.models.record(entry.id, session.configOptions);
     } catch (err) {
-      const pid = process.pid;
       this.live.delete(meta.id);
       unsub();
       await session.close();
-      await process.dispose();
-      if (pid) unrecordPid(this.deps.config.dataDir, pid);
+      // A failed second session on a healthy shared process must not kill it.
+      await this.pool.release(lease, { cleanup: true });
       const gatewayError =
         err instanceof GatewayError
           ? err
@@ -532,7 +589,6 @@ export class SessionManager {
       }
       throw new GatewayError("SESSION_NOT_FOUND", `unknown session: ${sessionId}`);
     }
-    const pid = live.process.pid;
     live.closing = true;
     if (live.turnId) {
       try {
@@ -547,8 +603,8 @@ export class SessionManager {
     live.unsub();
     this.deps.approval.cancelAll("session-closed", live.meta.id);
     await live.session.close();
-    await live.process.dispose();
-    if (pid) unrecordPid(this.deps.config.dataDir, pid);
+    // Exclusive agents dispose here; shared ones stay for the idle TTL.
+    await this.pool.release(live.lease);
     this.setState(live, "closed");
     this.deps.store.patch(live.meta.id, {
       state: "closed",
@@ -650,6 +706,7 @@ export class SessionManager {
         /* keep closing the rest */
       }
     }
+    await this.pool.shutdown();
   }
 
   private handleUpdate(sessionId: string, update: unknown): void {
@@ -674,51 +731,55 @@ export class SessionManager {
     }
   }
 
-  private handleExit(
-    sessionId: string,
-    agentId: string,
-    code: number | null,
-    signal: string | null,
-    stderrTail: string[],
-  ): void {
-    const live = this.live.get(sessionId);
-    if (!live) return;
+  /**
+   * A shared process can host many sessions: one crash must close every
+   * session bound to it, with one decoded exit summary and one agent-level
+   * error, rather than a separate teardown per session.
+   */
+  private handleProcessExit(info: ProcessExitInfo): void {
+    const exit = describeExit(info.code, info.signal);
+    for (const session of info.sessions) {
+      const sessionId = session.gatewaySessionId;
+      const live = this.live.get(sessionId);
+      if (!live) continue;
+      live.closing = true;
+      // A crash must terminate the turn even if the prompt promise never settles.
+      live.finishTurn?.("error");
+      this.live.delete(sessionId);
+      live.unsub();
+      this.deps.approval.cancelAll("agent-exit", sessionId);
+      this.deps.store.patch(sessionId, {
+        state: "dead",
+        seq: this.deps.bus.lastSeq(sessionId),
+        lastActivity: nowIso(),
+      });
+      this.deps.bus.emit(sessionId, {
+        type: "session_closed",
+        data: {
+          exitCode: info.code,
+          exitHex: exit.hex,
+          exitKind: exit.kind,
+          signal: info.signal,
+          stderrTail: info.stderrTail,
+        },
+      });
+    }
 
-    const pid = live.process.pid;
-    live.closing = true;
-    // A crash must terminate the turn even if the prompt promise never settles.
-    live.finishTurn?.("error");
-    this.live.delete(sessionId);
-    live.unsub();
-    if (pid) unrecordPid(this.deps.config.dataDir, pid);
-    this.deps.approval.cancelAll("agent-exit", sessionId);
-    this.deps.store.patch(sessionId, {
-      state: "dead",
-      seq: this.deps.bus.lastSeq(sessionId),
-      lastActivity: nowIso(),
-    });
-    // Windows reports NTSTATUS as a large unsigned int; decode it so the UI
-    // and API say "terminated externally" instead of a meaningless number.
-    const exit = describeExit(code, signal);
-    this.deps.bus.emit(sessionId, {
-      type: "session_closed",
-      data: {
-        exitCode: code,
-        exitHex: exit.hex,
-        exitKind: exit.kind,
-        signal,
-        stderrTail,
-      },
-    });
-    setAgentError(agentId, {
+    if (info.sessions.length === 0) return;
+    const affected = info.sessions.length;
+    setAgentError(info.agentId, {
       code: "AGENT_ERROR",
-      message: `agent exited: ${exit.summary}`,
+      message:
+        affected > 1
+          ? `agent exited: ${exit.summary} (${affected} sessions affected)`
+          : `agent exited: ${exit.summary}`,
       details: {
-        exitCode: code,
+        exitCode: info.code,
         exitHex: exit.hex,
         exitKind: exit.kind,
-        signal,
-        stderrTail,
+        signal: info.signal,
+        stderrTail: info.stderrTail,
+        affectedSessions: affected,
       },
     });
   }

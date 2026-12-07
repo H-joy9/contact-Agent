@@ -38,6 +38,9 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
         maxConcurrentSessions: ctx.config.maxConcurrentSessions,
         evictIdle: ctx.config.evictIdle,
         liveSessions: ctx.manager.liveIds().length,
+        multiplex: ctx.config.multiplex,
+        agentProcesses: ctx.manager.processCount,
+        maxAgentProcesses: ctx.config.maxAgentProcesses,
       },
     };
   });

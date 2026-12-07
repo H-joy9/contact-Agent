@@ -208,6 +208,12 @@ rl.on("line", (line) => {
       return;
 
     case "session/new": {
+      // Deterministic failure hook for gateway tests: a shared process must
+      // survive one bad session/new instead of taking every session down.
+      if (String(message.params?.cwd ?? "").includes("mock-new-fail")) {
+        fail(message.id, -32000, "synthetic session/new failure");
+        return;
+      }
       const sessionId = newSessionId();
       createState(sessionId);
       respond(message.id, {

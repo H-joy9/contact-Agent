@@ -3,6 +3,7 @@
     {
       "id": "claude-acp",
       "status": "tested",
+      "multiplex": false,
       "launch": {
         "kind": "path",
         "bin": "node",
@@ -16,8 +17,13 @@
       "install": { "kind": "npm", "package": "@agentclientprotocol/claude-agent-acp" }
     },
     {
+      "id": "codex-acp",
+      "multiplex": true
+    },
+    {
       "id": "qoder",
       "status": "tested",
+      "multiplex": true,
       "detect": [
         "qodercli"
       ],
