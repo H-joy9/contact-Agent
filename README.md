@@ -1,5 +1,9 @@
 # Agent Gateway
 
+[![CI](https://github.com/H-joy9/contact-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/H-joy9/contact-Agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](package.json)
+
 本机 Agent 服务：通过 **ACP（Agent Client Protocol）** 驱动本地已安装的编码 Agent，
 对外暴露**两种标准协议**：
 
@@ -312,6 +316,15 @@ npm run catalog:sync    # 拉取官方 registry → 翻译 → 写入快照
 `GET /v1/agents` 会为每条返回 `resolvedVia`（`override` / `managed` / `path` / `npx` / `bundled`）
 和 `resolvedDir`，便于判断"它到底是从哪找到的"。
 
+**本地配置**：`catalog/overrides.json` 保持通用；本机专有的启动路径、环境变量写到
+`catalog/overrides.local.json`（已 gitignore）：
+
+```bash
+cp catalog/overrides.example.json catalog/overrides.local.json
+```
+
+加载顺序为 registry 快照 → `overrides.json` → `overrides.local.json`，后者优先级最高。
+
 ### 进程复用
 
 ACP 协议本身支持一条连接承载多个会话，因此同一 Agent 的多个会话可以共享一个进程：
@@ -324,7 +337,7 @@ ACP 协议本身支持一条连接承载多个会话，因此同一 Agent 的多
 | `mock` | ✅（仅测试） | 按 `sessionId` 保存状态 |
 
 - 能力位写在 `catalog/overrides.json` 的 `multiplex`（不要写进 `registry.snapshot.json`，
-  同步脚本会重建 registry 条目）
+  同步脚本会重建 registry 条目）；本机专有路径放 `catalog/overrides.local.json`
 - `AGENT_GATEWAY_MULTIPLEX=off` 可全局退回旧行为；`on` 用于实验性开启所有 Agent
 - 共享进程使用中性 cwd，每个会话的 `cwd` 仍由 `session/new` 传入
 - `GET /v1/health` 的 `limits` 会报告 `multiplex`、`agentProcesses`、`maxAgentProcesses`
@@ -359,7 +372,7 @@ ACP 协议本身支持一条连接承载多个会话，因此同一 Agent 的多
 ```bash
 npm run typecheck
 npm run typecheck:web
-npm test                 # 115 个测试：路径、catalog、Agent 解析/发现、归一化、审批、状态机、进程池、e2e、双协议
+npm test                 # 116 个测试：路径、catalog、Agent 解析/发现、归一化、审批、状态机、进程池、e2e、双协议
 npm run test:e2e         # 11 个端到端用例（OpenAI 兼容）
 npm run test:protocols   # 22 个双协议用例（OpenAI + A2A，含扩展协商与 tasks/list）
 ```
@@ -417,8 +430,21 @@ shell shim，会出现 `spawn EFTYPE`。两种处理方式：
    cd vendor/claude-acp && npm install
    ```
 
-   然后在 `catalog/overrides.json` 里把 `launch` 指向
-   `vendor/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`。
+   然后在 `catalog/overrides.local.json` 里把 `launch` 指向
+   `vendor/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js`
+   （从 `catalog/overrides.example.json` 复制一份再改）。
 
 本机已验证：设置 `CLAUDE_CODE_EXECUTABLE` 后，Claude adapter 能完成
 `initialize` 与 `session/new`。完整的真实模型对话未执行（避免产生额外调用）。
+
+---
+
+## 贡献
+
+欢迎提交 issue 与 PR。开发环境、测试命令、代码地图和 Agent 适配指南见
+[CONTRIBUTING.md](CONTRIBUTING.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告；
+社区行为规范见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。

@@ -8,3 +8,14 @@ data/
 .env.local
 .DS_Store
 .idea/
+
+# Machine-specific catalog overrides (copy from overrides.example.json)
+catalog/overrides.local.json
+
+# Local development notes
+/progress.md
+/findings.md
+/task_plan.md
+
+# Local secrets
+.gh-token

@@ -56,6 +56,25 @@ describe("loadCatalog", () => {
     assert.deepEqual(a?.detect, ["a"]);
   });
 
+  it("applies gitignored local overrides after the portable ones", () => {
+    const snapshot = write("local-snapshot.json", { agents: [base] });
+    const overrides = write("local-overrides.json", {
+      agents: [{ id: "a", name: "portable", launch: { kind: "path", bin: "portable-bin" } }],
+    });
+    write("overrides.local.json", {
+      agents: [{ id: "a", name: "local", launch: { kind: "path", bin: "local-bin" } }],
+    });
+
+    try {
+      const result = loadCatalog({ snapshotPath: snapshot, overridesPath: overrides });
+      const a = result.find((entry) => entry.id === "a");
+      assert.equal(a?.name, "local");
+      assert.equal(a?.launch.bin, "local-bin");
+    } finally {
+      rmSync(path.join(root, "overrides.local.json"), { force: true });
+    }
+  });
+
   it("rejects duplicate ids in the snapshot", () => {
     const snapshot = write("dup.json", { agents: [base, base] });
     assert.throws(

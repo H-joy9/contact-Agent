@@ -56,7 +56,15 @@ export function loadCatalog(opts: { snapshotPath?: string; overridesPath?: strin
   const overridesPath = opts.overridesPath ?? path.join(root, "catalog", "overrides.json");
 
   const snapshot = readCatalog(snapshotPath);
-  const overrides = existsSync(overridesPath) ? readCatalog(overridesPath).agents : [];
+
+  // Machine-specific launch paths belong in `overrides.local.json`, which is
+  // gitignored. The committed `overrides.json` stays portable and is applied
+  // first, so a local file can override it for this machine only.
+  const localOverridesPath = path.join(path.dirname(overridesPath), "overrides.local.json");
+  const layers: { file: string; agents: AgentEntry[] }[] = [];
+  for (const file of [overridesPath, localOverridesPath]) {
+    if (existsSync(file)) layers.push({ file, agents: readCatalog(file).agents ?? [] });
+  }
 
   const merged = new Map<string, AgentEntry>();
   for (const entry of snapshot.agents ?? []) {
@@ -67,13 +75,15 @@ export function loadCatalog(opts: { snapshotPath?: string; overridesPath?: strin
     merged.set(entry.id, entry);
   }
 
-  for (const override of overrides ?? []) {
-    const base = merged.get(override.id);
-    const candidate = base
-      ? { ...base, ...override, launch: { ...base.launch, ...override.launch } }
-      : override;
-    assertEntry(candidate, overridesPath);
-    merged.set(override.id, candidate);
+  for (const layer of layers) {
+    for (const override of layer.agents) {
+      const base = merged.get(override.id);
+      const candidate = base
+        ? { ...base, ...override, launch: { ...base.launch, ...override.launch } }
+        : override;
+      assertEntry(candidate, layer.file);
+      merged.set(override.id, candidate);
+    }
   }
 
   return [...merged.values()];

@@ -2,19 +2,7 @@
   "agents": [
     {
       "id": "claude-acp",
-      "status": "tested",
-      "multiplex": false,
-      "launch": {
-        "kind": "path",
-        "bin": "node",
-        "args": [
-          "${ROOT}/vendor/claude-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"
-        ],
-        "env": {
-          "CLAUDE_CODE_EXECUTABLE": "C:/Users/Hero1/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
-        }
-      },
-      "install": { "kind": "npm", "package": "@agentclientprotocol/claude-agent-acp" }
+      "multiplex": false
     },
     {
       "id": "codex-acp",
@@ -22,20 +10,7 @@
     },
     {
       "id": "qoder",
-      "status": "tested",
-      "multiplex": true,
-      "detect": [
-        "qodercli"
-      ],
-      "launch": {
-        "kind": "path",
-        "bin": "qodercli",
-        "args": [
-          "--acp"
-        ]
-      },
-      "source": "native",
-      "install": { "kind": "npm", "package": "@qoder-ai/qodercli" }
+      "multiplex": true
     },
     {
       "id": "cursor",

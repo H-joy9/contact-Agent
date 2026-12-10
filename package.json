@@ -2,6 +2,26 @@
   "name": "contact-agent-gateway",
   "version": "0.1.0",
   "private": true,
+  "description": "Local agent gateway: drives CLI agents over ACP and exposes OpenAI-compatible + A2A endpoints.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/H-joy9/contact-Agent.git"
+  },
+  "homepage": "https://github.com/H-joy9/contact-Agent#readme",
+  "bugs": {
+    "url": "https://github.com/H-joy9/contact-Agent/issues"
+  },
+  "keywords": [
+    "acp",
+    "agent",
+    "gateway",
+    "openai",
+    "a2a",
+    "claude",
+    "codex",
+    "qoder"
+  ],
   "type": "module",
   "workspaces": [
     "web"

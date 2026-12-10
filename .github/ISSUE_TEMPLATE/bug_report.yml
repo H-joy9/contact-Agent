@@ -1,0 +1,50 @@
+name: Bug report
+description: 报告一个可复现的问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有 issue。安全问题请不要在这里提交，参考 SECURITY.md。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 现象
+      description: 实际发生了什么？期望是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动服务 ...
+        2. 发送请求 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: 涉及的 Agent / Adapter
+      placeholder: claude-acp / codex-acp / qoder / mock / other
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与错误
+      description: 请粘贴相关错误消息、退出码或 `GET /v1/doctor` 的输出（注意脱敏）。
+      render: text
+  - type: input
+    id: environment
+    attributes:
+      label: 环境
+      placeholder: Windows 11 / Node 24 / 版本或 commit
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过已有 issue
+          required: true
+        - label: 这不是安全问题（安全问题走 SECURITY.md）
+          required: true
