@@ -58,6 +58,29 @@ npm run dev        # 后端（tsx watch）
 npm run dev:web    # 前端（esbuild watch）
 ```
 
+### 从 Release 包运行
+
+从 [Releases](https://github.com/H-joy9/contact-Agent/releases) 下载
+`contact-agent-gateway-vX.Y.Z.zip`（或 `.tar.gz`），解压后只需要 **Node.js >= 22**：
+
+```bash
+# Windows
+start.cmd
+# 或
+node dist\index.js
+```
+
+```bash
+# Linux / macOS
+./start.sh
+# 或
+node dist/index.js
+```
+
+包内已经包含编译后的后端、预构建的前端和生产依赖，**不需要 npm install**。
+也自带 mock agent，启动后可以用 `agentId=mock` 先跑通，不必先安装 claude/codex/qoder。
+校验文件可在同一 Release 的 `SHA256SUMS` 中查看。
+
 ## UI
 
 - Swiss 极简亮色默认（冷灰 + 靛蓝强调）+ 深色主题切换，JetBrains Mono + IBM Plex Sans
@@ -386,6 +409,26 @@ python scripts/e2e-ui.py
 脚本使用 Playwright + 已安装的 Edge，验证：建会话 → 发消息 → 审批 → 时间线 → Agents 页 → 历史页。
 
 ---
+
+## 发布（维护者）
+
+1. 更新 `package.json` 的 `version` 和 `CHANGELOG.md`
+2. 通过 PR 合并到 `main`（`main` 受保护，必须过 CI）
+3. 打 tag 并推送：
+
+   ```bash
+   git tag -a v0.1.0 -m "v0.1.0"
+   git push origin v0.1.0
+   ```
+
+4. `.github/workflows/release.yml` 会自动执行测试、构建后端与前端、打包
+   （含生产依赖）、生成 `SHA256SUMS`，并创建 GitHub Release
+
+也可以本地预演打包：
+
+```bash
+npm run build && npm run build:web && npm run release:package
+```
 
 ## 安全模型
 

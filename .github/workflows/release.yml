@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check tag matches package version
+        run: |
+          node -e 'const v = require("./package.json").version; if (`v${v}` !== process.env.GITHUB_REF_NAME) { console.error(`tag ${process.env.GITHUB_REF_NAME} does not match package version v${v}`); process.exit(1); }'
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run typecheck:web
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:web
+      - run: node scripts/package-release.mjs
+
+      - name: Create archives
+        run: |
+          NAME="contact-agent-gateway-${GITHUB_REF_NAME}"
+          cd release
+          zip -qr "../${NAME}.zip" .
+          tar -czf "../${NAME}.tar.gz" .
+          cd ..
+          sha256sum "${NAME}.zip" "${NAME}.tar.gz" > SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          NAME="contact-agent-gateway-${TAG}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${NAME}.zip" "${NAME}.tar.gz" SHA256SUMS --clobber
+          else
+            gh release create "$TAG" "${NAME}.zip" "${NAME}.tar.gz" SHA256SUMS \
+              --title "$TAG" --generate-notes --latest
+          fi

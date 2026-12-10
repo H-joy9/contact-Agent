@@ -19,3 +19,6 @@ catalog/overrides.local.json
 
 # Local secrets
 .gh-token
+
+# Release staging output
+release/
