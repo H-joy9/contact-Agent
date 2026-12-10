@@ -148,8 +148,10 @@ export class AgentProcessPool {
         if (this.opts.idleMs <= 0) continue;
         if (now - entry.lastUsedAt < this.opts.idleMs) continue;
       }
+      // Mark it unavailable immediately, but keep it in `entries` until the
+      // process is gone and its pid record is removed, so observers never see
+      // "0 processes" while the pid file still lists one.
       entry.disposing = true;
-      this.entries.delete(entry.key);
       victims.push(entry);
     }
     await Promise.all(victims.map((entry) => this.disposeEntry(entry)));
@@ -245,9 +247,9 @@ export class AgentProcessPool {
     if (entry.disposed) return;
     entry.disposed = true;
     entry.disposing = true;
-    this.entries.delete(entry.key);
     const pid = entry.connection.pid;
     await entry.connection.dispose();
     if (pid) unrecordPid(this.opts.dataDir, pid);
+    this.entries.delete(entry.key);
   }
 }
